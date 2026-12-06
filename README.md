@@ -49,8 +49,22 @@ Neuf services ; les ajouts de l'étape 3 sont en gras.
 
 ## Installer et lancer
 
-Outils : JDK 17, `curl`, `jq` et un shell POSIX (Git Bash sous Windows), Docker Desktop pour Kong.
-Versions utilisées pour le PoC : Camunda 7.18 (distribution Tomcat 9), Mule 4.13 EE, Kong 3.9.5.
+Les étapes 1 à 4 ci-dessous suffisent pour rejouer toute la démonstration sur un autre poste. On lance dans
+l'ordre : Kong, les ESB, Camunda, puis les scripts. Les commandes `sh ...` se tapent dans Git Bash, depuis la
+racine du dépôt.
+
+### Avant de commencer
+
+| Outil | Sert à | Où le trouver |
+|---|---|---|
+| JDK 17 | Camunda et Mule | `JAVA_HOME` doit pointer dessus |
+| Docker Desktop | Kong | à lancer avant l'étape 1 |
+| Anypoint Studio 7, avec le runtime Mule 4.13 EE | les deux ESB | celui de l'étape 2 ; il fournit aussi Maven |
+| Camunda 7.18, distribution Tomcat | le moteur de processus | [camunda-bpm-tomcat-7.18.0.zip](https://downloads.camunda.cloud/release/camunda-bpm/tomcat/7.18/camunda-bpm-tomcat-7.18.0.zip) |
+| Git Bash, `curl`, `jq` | les scripts de démo | `jq` n'est pas fourni avec Git Bash : `winget install jqlang.jq`, puis rouvrir Git Bash |
+
+Les ports 8000 et 8001 (Kong), 8080 (Camunda), 8091 et 8092 (ESB) doivent être libres.
+Versions utilisées pour le PoC : Camunda 7.18 (Tomcat 9.0.58), Mule 4.13 EE, Kong 3.9.5.
 
 ### 1. Passerelle Kong
 
@@ -66,38 +80,47 @@ Kong joint les ESB par `host.docker.internal` (ports 8091 et 8092 de la machine)
 
 ### 2. Les deux ESB
 
-Comme à l'étape 2, on peut importer `esb-amont` et `esb-aval` dans Anypoint Studio et les lancer ensemble.
-Sans Studio ouvert, on les construit avec Maven et on les dépose dans un runtime Mule autonome :
+Les ESB tournent dans un runtime Mule autonome : celui fourni avec Anypoint Studio. Le script de démonstration
+s'en sert pour remettre les données à neuf et pour simuler la panne de l'ESB amont.
 
-```sh
-# Maven et le runtime fournis avec Anypoint Studio, par exemple :
-#   C:\AnypointStudio\plugins\org.mule.tooling.maven.dist_*\apache-maven-*\bin\mvn
-#   C:\AnypointStudio\plugins\org.mule.tooling.server.4.13.ee_*\mule   (à copier, par exemple dans C:\mule)
-cd esb-amont && mvn clean package -DskipTests && cd ..
-cd esb-aval  && mvn clean package -DskipTests && cd ..
-cp esb-amont/target/esb-amont-1.0.0-SNAPSHOT-mule-application.jar $MULE_HOME/apps/esb-amont.jar
-cp esb-aval/target/esb-aval-1.0.0-SNAPSHOT-mule-application.jar   $MULE_HOME/apps/esb-aval.jar
-$MULE_HOME/bin/mule          # (mule.bat sous Windows)
-```
+1. Copier le runtime hors de Studio, par exemple dans `C:\mule` : c'est le dossier
+   `C:\AnypointStudio\plugins\org.mule.tooling.server.4.13.ee_*\mule`. Puis, dans Git Bash :
+   `export MULE_HOME=/c/mule` (à refaire dans chaque nouveau Git Bash).
+2. Dans `$MULE_HOME/conf/wrapper.conf`, remplacer `-XX:MaxMetaspaceSize=256m` par `-XX:MaxMetaspaceSize=1024m`.
+   Sans cela, Mule manque de mémoire au troisième redéploiement, et le script de démonstration en fait trois.
+3. Construire les deux ESB avec le Maven de Studio et les déposer dans le runtime :
+
+   ```sh
+   MVN=$(ls -d /c/AnypointStudio/plugins/org.mule.tooling.maven.dist_*/apache-maven-*/bin/mvn | head -1)
+   (cd esb-amont && "$MVN" clean package -DskipTests)
+   (cd esb-aval  && "$MVN" clean package -DskipTests)
+   cp esb-amont/target/esb-amont-1.0.0-SNAPSHOT-mule-application.jar $MULE_HOME/apps/esb-amont.jar
+   cp esb-aval/target/esb-aval-1.0.0-SNAPSHOT-mule-application.jar   $MULE_HOME/apps/esb-aval.jar
+   ```
+
+4. Lancer Mule depuis son propre dossier, dans un terminal qu'on laisse ouvert : `cd C:\mule ; .\bin\mule.bat`
+   dans PowerShell (`cd $MULE_HOME && bin/mule` sous Linux ou macOS). Les ESB sont prêts quand
+   http://localhost:8091/console/ et http://localhost:8092/console/ s'ouvrent.
+
+On peut aussi lancer les deux projets dans Anypoint Studio, comme à l'étape 2 : sans `MULE_HOME`, le script de
+démonstration demande alors de relancer les ESB à la main.
 
 - Les `pom.xml` déclarent le dépôt public de MuleSoft : une dépendance du module APIkit n'est pas sur le dépôt
   privé sans identifiants.
 - Mule retire le `.jar` de `apps/` une fois l'application déployée et crée `esb-amont-anchor.txt`. Supprimer ce
   fichier arrête l'application ; redéposer le `.jar` la redéploie, bases H2 remises à neuf.
-- Pour redéployer sans redémarrer Mule, monter `wrapper.java.additional.<n>=-XX:MaxMetaspaceSize=1024m`
-  dans `conf/wrapper.conf` (256m par défaut : le troisième redéploiement manque de mémoire). Chaque
-  redéploiement garde un peu de mémoire : après quelques démonstrations complètes, redémarrer Mule.
-  Lancer Mule depuis son propre dossier : en cas de manque de mémoire, la JVM y écrit un vidage `.hprof`.
+- Chaque redéploiement garde un peu de mémoire : après quelques démonstrations complètes, redémarrer Mule.
+  En cas de manque de mémoire, la JVM écrit un vidage `.hprof` dans le dossier d'où Mule a été lancé.
 - Les bases sont en H2 (en mémoire) et se remplissent au démarrage. Pour MySQL, exécuter les scripts de
-  `db/` puis modifier `config.properties`.
+  `src/main/resources/db/` de chaque ESB, puis modifier `config.properties`.
 - L'ESB aval écrit les fichiers d'import de Sage 100 dans `$MULE_HOME/sage-import/`
   (`facture-<id>.csv`, `paiement-<id>.csv`).
 - Consoles des API : http://localhost:8091/console/ et http://localhost:8092/console/
 
 ### 3. Camunda 7
 
-1. Télécharger la distribution Tomcat de Camunda 7.18 et la décompresser ; `JAVA_HOME` pointe sur un JDK 17.
-2. Dans `server/apache-tomcat-9.0.58/conf/bpm-platform.xml`, ajouter dans `<properties>` du moteur :
+1. Décompresser `camunda-bpm-tomcat-7.18.0.zip` (lien plus haut). Appelons `<camunda>` le dossier obtenu.
+2. Dans `<camunda>/server/apache-tomcat-9.0.58/conf/bpm-platform.xml`, ajouter dans `<properties>` du moteur :
 
    ```xml
    <!-- identifiants des utilisateurs avec un point : agent.reception -->
@@ -105,19 +128,28 @@ $MULE_HOME/bin/mule          # (mule.bat sous Windows)
    ```
 
    Le niveau d'historique `full` de la distribution convient aux mesures.
-3. Le formulaire de démarrage de P2 lit la liste des clients à travers Kong, depuis le navigateur. La politique
-   de sécurité du contenu (CSP) des webapps de Camunda n'autorise que leur propre origine : dans
-   `server/apache-tomcat-9.0.58/webapps/camunda/WEB-INF/web.xml`, filtre `HttpHeaderSecurity`, ajouter le
-   paramètre `contentSecurityPolicyValue` avec la politique par défaut de Camunda plus
-   `connect-src 'self' http://localhost:8000`. En exploitation, Kong serait servi sous la même origine (proxy
-   inverse) et ce réglage ne serait pas nécessaire. Sans lui, seule la liste des clients manque.
-4. Lancer Camunda : `start.bat` ou `start.sh` à la racine de la distribution (port 8080).
+3. Dans `<camunda>/server/apache-tomcat-9.0.58/webapps/camunda/WEB-INF/web.xml`, dans le `<filter>` nommé
+   `HttpHeaderSecurity`, ajouter ce paramètre (sur une seule ligne, tel quel) :
+
+   ```xml
+   <init-param>
+     <param-name>contentSecurityPolicyValue</param-name>
+     <param-value>base-uri 'self';script-src $NONCE 'strict-dynamic' 'unsafe-eval' https: 'self' 'unsafe-inline';style-src 'unsafe-inline' 'self';default-src 'self';connect-src 'self' http://localhost:8000;img-src 'self' data:;block-all-mixed-content;form-action 'self';frame-ancestors 'none';object-src 'none';sandbox allow-forms allow-scripts allow-same-origin allow-popups allow-downloads</param-value>
+   </init-param>
+   ```
+
+   C'est la politique de sécurité par défaut de Camunda, plus `http://localhost:8000` : le formulaire de démarrage
+   de P2 lit la liste des clients à travers Kong, depuis le navigateur. Sans ce réglage, seule cette liste
+   manque. En exploitation, Kong serait servi sous la même adresse que Camunda et ce réglage serait inutile.
+4. Lancer Camunda : `start-camunda.bat` (Windows) ou `start-camunda.sh`, à la racine de `<camunda>`. Il répond
+   sur http://localhost:8080 au bout d'une minute environ.
 5. Construire et déployer l'application de processus :
 
    ```sh
    cd camunda/oleasahel-processus
-   ./mvnw clean package          # mvnw.cmd sous Windows ; télécharge Maven au premier lancement
+   ./mvnw clean package          # télécharge Maven au premier lancement ; lance aussi les tests
    cp target/oleasahel-processus.war <camunda>/server/apache-tomcat-9.0.58/webapps/
+   cd ../..
    ```
 
    Le journal de Tomcat affiche le déploiement de `p1-apports`, `p2-commande` et `classer-echantillon`.
@@ -130,10 +162,15 @@ et `OLEA_DELAI_RELANCE` la remplacent sans reconstruire le WAR.
 ### 4. Démonstrations et mesures
 
 ```sh
-sh demo.sh                                   # services des ESB (étape 2) puis de l'étape 3, à travers Kong
-MULE_HOME=/chemin/vers/mule sh demo-camunda.sh   # P1 et P2 de bout en bout : incident d'abord, puis six scénarios
-sh mesures.sh                                # à lancer juste après demo-camunda.sh
+sh demo-camunda.sh     # P1 et P2 de bout en bout (MULE_HOME défini, étape 2) : incident d'abord, puis six scénarios
+sh mesures.sh          # juste après : durées des dossiers, traçabilité, coût de Kong, incident
+sh demo.sh             # services des ESB, à travers Kong : en dernier, car il crée ses propres données
 ```
+
+**Résultat attendu.** Chaque contrôle affiche `OK` et le script finit par « Démonstration terminée ». Une
+erreur arrête le script avec `ÉCHEC :` et la cause. La sortie d'une exécution réussie est dans
+`rapport/demo-camunda-resultats.txt`, pour comparer. Le scénario 6 attend volontairement une minute (le minuteur
+de relance de P2).
 
 - `demo-camunda.sh` remet les deux ESB à neuf quand `MULE_HOME` est défini (sinon il demande de les relancer),
   puis joue : l'incident (ESB amont arrêté puis relancé), Salah (nouvel agriculteur bio, payé), un apport
@@ -145,11 +182,45 @@ sh mesures.sh                                # à lancer juste après demo-camun
 
 ### 5. À la main dans la Tasklist
 
+Pour une présentation, on peut jouer l'histoire du rapport à la main, en changeant d'utilisateur à chaque tâche
+(mots de passe dans « Comptes et clés de test », plus bas).
+
 - Tasklist : http://localhost:8080/camunda/app/tasklist/ ; Cockpit : http://localhost:8080/camunda/app/cockpit/
-- Se connecter avec un compte du tableau ci-dessous. Le filtre « Tâches de mon département » montre les tâches
-  des groupes de l'utilisateur. `agent.reception` démarre P1 (« Start process »), `charge.export` démarre P2.
-- Le formulaire de démarrage de P2 lit la liste des clients à travers Kong (clé de test des formulaires,
-  autorisée par CORS pour `http://localhost:8080`).
+- Partir de données neuves : redéposer les deux `.jar` dans `$MULE_HOME/apps` (étape 2, point 3), sinon Salah
+  est déjà connu et la tâche « Enregistrer le nouvel agriculteur » n'apparaît pas.
+- Chaque utilisateur ouvre le filtre « Tâches de mon département », clique sur la tâche, puis « Claim » (la
+  prendre), remplit le formulaire et clique « Complete ». La tâche suivante arrive en moins d'une seconde.
+
+**P1 : Salah apporte ses olives.**
+
+| Qui se connecte | Tâche | Ce qu'on saisit |
+|---|---|---|
+| `agent.reception` | « Start process », puis « P1 - Réception et paiement des apports d'olives » | CIN `07345612` |
+| `agent.reception` | Enregistrer le nouvel agriculteur | Salah Mabrouk, région Sfax, téléphone +216 98 456 789, case bio cochée |
+| `agent.reception` | Peser l'apport | bon de pesée `L-2001`, poids net `2000` |
+| `technicien.labo` | Prélever et analyser un échantillon | acidité `0.35`, sans défaut visible : la table de décision répond CONFORME |
+| `chef.production` | Affecter l'apport à un lot | cuve `Cuve inox n° 3` (le lot LOT-2026-001 est proposé) |
+| `comptable.fournisseurs` | Valider le bon d'achat | cocher « Bon d'achat vérifié » : 4 800 TND, virement et fichier pour Sage |
+
+Pour montrer un refus, refaire P1 avec le CIN `04598761` (Fatma Trabelsi), bon `L-2003`, `2200` kg, acidité
+`1.2` et défauts visibles cochés : la table répond REFUSE et l'agent de réception reçoit le motif à communiquer.
+
+**P2 : l'importateur commande 500 L d'huile bio.**
+
+| Qui se connecte | Tâche | Ce qu'on saisit |
+|---|---|---|
+| `charge.export` | « Start process », puis « P2 - Traitement d'une commande export » | client Nordisk Olivhandel AB, extra vierge bio, `500` L |
+| `resp.qualite` | Signer le certificat d'analyse | décision « Signer le certificat » (acidité maximale 0,4 %, limite 0,8 %) |
+| `agent.logistique` | Conditionner et préparer l'expédition | `Bidons inox 20 L`, `25` colis, `520` kg |
+| `declarant.douane` | Accomplir les formalités douanières | déclaration `EX1-2026-004512` |
+| `comptable.clients` | Encaisser le paiement | avis `AVIS-2026-0778`, montant `6000` |
+
+Ensuite, `admin.si` ouvre Cockpit : les deux dossiers sont terminés, avec leur historique et la décision de la
+table. Pour montrer la panne, lancer `PAUSE_INCIDENT=60 sh demo-camunda.sh incident` : pendant une minute,
+Cockpit montre le dossier arrêté et son incident.
+
+Le formulaire de démarrage de P2 lit la liste des clients à travers Kong (clé de test des formulaires, autorisée
+par CORS pour `http://localhost:8080`).
 
 ### 6. Rapport de l'étape 3
 
@@ -190,6 +261,6 @@ dans `forms/p2-commande.html`.
 
 ## Limites connues
 
-- Bases H2 en mémoire : relancer un ESB efface ses données (MySQL prévu, scripts dans `db/`).
+- Bases H2 en mémoire : relancer un ESB efface ses données (MySQL prévu, scripts dans `src/main/resources/db/` de chaque ESB).
 - Pas de broker de messages ni d'adaptateur SCADA : prévus pour l'étape 4 (voir `docs/strategie-esb.md`).
 - L'export ArchiMate (`oleasahel-modele.xml`) n'est pas dans le dépôt.
