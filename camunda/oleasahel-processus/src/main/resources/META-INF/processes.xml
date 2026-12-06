@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Ressources déployées par l'application de processus Oléa Sahel dans le moteur « default » -->
+<process-application
+        xmlns="http://www.camunda.org/schema/1.0/ProcessApplication"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+
+    <process-archive name="oleasahel">
+        <process-engine>default</process-engine>
+        <!-- P1 : réception et paiement des apports d'olives (vue 04) -->
+        <resource>p1-apports.bpmn</resource>
+        <!-- P2 : traitement d'une commande export (vue 05) -->
+        <resource>p2-commande.bpmn</resource>
+        <!-- Règle métier « Classer l'échantillon », appelée par P1 -->
+        <resource>classer-echantillon.dmn</resource>
+        <properties>
+            <!-- Garder l'historique des instances quand le WAR est retiré -->
+            <property name="isDeleteUponUndeploy">false</property>
+            <!-- Seules les ressources listées ci-dessus sont déployées -->
+            <property name="isScanForProcessDefinitions">false</property>
+        </properties>
+    </process-archive>
+
+</process-application>

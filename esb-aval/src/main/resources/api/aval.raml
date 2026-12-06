@@ -28,11 +28,21 @@ uses:
 /commandes:
   description: Commandes export. Sans lot disponible, la commande passe EN_ATTENTE_PRODUCTION.
   post:
+    # --- Étape 3, L9 : option « reserver » ---
+    queryParameters:
+      reserver?:
+        description: |
+          true (par défaut, comportement de l'étape 2) : réserve tout de suite un lot.
+          false : enregistre la commande (statut ENREGISTREE) ; Camunda demande la réservation ensuite.
+        type: boolean
+        default: true
     body: T.NouvelleCommande
     responses:
       201:
         body: T.Commande
       404:
+        body: T.Erreur
+      503:
         body: T.Erreur
   /{id}:
     get:
@@ -41,13 +51,34 @@ uses:
           body: T.Commande
         404:
           body: T.Erreur
+    # --- Étape 3, L9 : réservation relancée par Camunda (P2) ---
+    /reservation:
+      description: |
+        Cherche un lot en stock de la catégorie et de volume suffisant à l'amont, hors lots exclus,
+        et le réserve. Sans lot : EN_ATTENTE_PRODUCTION. Idempotent pour une commande déjà confirmée
+        sur un lot non exclu. 409 si la commande est déjà expédiée.
+      post:
+        body: T.DemandeReservationCommande
+        responses:
+          200:
+            body: T.Commande
+          404:
+            body: T.Erreur
+          409:
+            body: T.Erreur
+          503:
+            body: T.Erreur
 
 /factures:
-  description: Factures, exportées vers Sage 100.
+  description: |
+    Factures, exportées vers Sage 100. Étape 3, L10 : une commande confirmée ou expédiée est facturable ;
+    une commande déjà facturée renvoie sa facture (200), sans second export.
   post:
     body: T.NouvelleFacture
     responses:
       201:
+        body: T.Facture
+      200:
         body: T.Facture
       404:
         body: T.Erreur
@@ -68,3 +99,67 @@ uses:
             body: object
           404:
             body: T.Erreur
+
+# =====================================================================
+# Étape 3, L9 : service Expéditions (liste de colisage, déclaration d'exportation)
+# =====================================================================
+/expeditions:
+  description: |
+    Liste de colisage d'une commande confirmée ; elle porte l'identifiant du lot (traçabilité).
+    Idempotent : une commande a une seule expédition.
+  post:
+    body: T.NouvelleExpedition
+    responses:
+      201:
+        body: T.Expedition
+      200:
+        body: T.Expedition
+      404:
+        body: T.Erreur
+      409:
+        body: T.Erreur
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Expedition
+        404:
+          body: T.Erreur
+    /declaration:
+      description: Numéro de déclaration obtenu sur le portail de la douane ; la commande passe EXPEDIEE.
+      put:
+        body: T.DeclarationExport
+        responses:
+          200:
+            body: T.Expedition
+          404:
+            body: T.Erreur
+          409:
+            body: T.Erreur
+
+# =====================================================================
+# Étape 3, L10 : service Paiements (exports au format d'import de Sage 100)
+# =====================================================================
+/paiements:
+  description: |
+    VIREMENT_AGRICULTEUR (P1) : virement d'un bon d'achat. ENCAISSEMENT_CLIENT (P2) : règlement d'une
+    facture, la commande passe PAYEE. Chaque paiement écrit un fichier d'import Sage à côté des factures.
+    Idempotent : un même type et une même référence renvoient le paiement existant (200).
+  post:
+    body: T.NouveauPaiement
+    responses:
+      201:
+        body: T.Paiement
+      200:
+        body: T.Paiement
+      404:
+        body: T.Erreur
+      409:
+        body: T.Erreur
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Paiement
+        404:
+          body: T.Erreur

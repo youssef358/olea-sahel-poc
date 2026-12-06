@@ -1,0 +1,31 @@
+<!-- P1, « Enregistrer le nouvel agriculteur » (Approvisionnement) : fiche créée une seule fois dans le référentiel -->
+<form role="form" name="enregistrerAgriculteur">
+  <p class="text-muted">CIN inconnue du référentiel : créer la fiche de l'agriculteur.
+    Elle servira à tous ses apports suivants (zéro double saisie).</p>
+  <div class="form-group">
+    <label for="cin" class="control-label">CIN</label>
+    <input id="cin" class="form-control" cam-variable-name="cin" readonly>
+  </div>
+  <div class="form-group">
+    <label for="nom" class="control-label">Nom et prénom</label>
+    <input id="nom" class="form-control" cam-variable-name="nom" cam-variable-type="String" required maxlength="100">
+  </div>
+  <div class="form-group">
+    <label for="region" class="control-label">Région</label>
+    <select id="region" class="form-control" cam-variable-name="region" cam-variable-type="String" required>
+      <option value="Sfax">Sfax</option>
+      <option value="Mahdia">Mahdia</option>
+      <option value="Sidi Bouzid">Sidi Bouzid</option>
+      <option value="Kairouan">Kairouan</option>
+      <option value="Monastir">Monastir</option>
+      <option value="Sousse">Sousse</option>
+    </select>
+  </div>
+  <div class="form-group">
+    <label for="telephone" class="control-label">Téléphone</label>
+    <input id="telephone" class="form-control" cam-variable-name="telephone" cam-variable-type="String" placeholder="+216 ...">
+  </div>
+  <div class="checkbox">
+    <label><input type="checkbox" cam-variable-name="bio" cam-variable-type="Boolean"> Exploitation certifiée biologique</label>
+  </div>
+</form>

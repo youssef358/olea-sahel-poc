@@ -1,0 +1,548 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Processus P2 « Traitement d'une commande export » (vue 05 de l'étape 2), exécutable dans Camunda 7.
+  Deux boucles : « pas de lot » (planification, puis minuteur ${delaiRelance} ou message LotDisponible envoyé par P1)
+  et « certificat non conforme » (le lot est libéré, exclu, et un autre est réservé).
+  Les tâches de service appellent les ESB à travers Kong ; asynchrones, 3 essais à 10 s (R3/PT10S), puis incident.
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_p2_commande"
+                  targetNamespace="http://oleasahel.tn/bpmn"
+                  exporter="Camunda Modeler" exporterVersion="5.0.0"
+                  modeler:executionPlatform="Camunda Platform" modeler:executionPlatformVersion="7.18.0">
+  <bpmn:collaboration id="Collaboration_p2_commande">
+    <bpmn:participant id="Participant_p2_commande" name="Oléa Sahel - P2 Traitement d'une commande export" processRef="p2-commande" />
+  </bpmn:collaboration>
+  <bpmn:message id="Message_LotDisponible" name="LotDisponible" />
+  <bpmn:process id="p2-commande" name="P2 - Traitement d'une commande export" isExecutable="true" camunda:candidateStarterGroups="commercial" camunda:historyTimeToLive="180" camunda:versionTag="etape3">
+    <bpmn:extensionElements><camunda:executionListener class="tn.oleasahel.processus.ConfigurationPasserelle" event="start" /></bpmn:extensionElements>
+    <bpmn:laneSet id="LaneSet_p2_commande">
+      <bpmn:lane id="Couloir_Commercial" name="Commercial &amp; Export">
+        <bpmn:flowNodeRef>debut_commande</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_commande</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Production" name="Production (Huilerie)">
+        <bpmn:flowNodeRef>gw_vers_reservation</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>reserver_lot</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_lot_disponible</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>planifier_production</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_attente_lot</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>minuteur_relance</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>message_lot_disponible</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_fin_attente</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>liberer_lot</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Qualite" name="Qualité &amp; Laboratoire">
+        <bpmn:flowNodeRef>delivrer_certificat</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>signer_certificat</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_certificat</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Logistique" name="Logistique &amp; Conditionnement">
+        <bpmn:flowNodeRef>conditionner</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>creer_expedition</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>formalites_douane</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_declaration</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Finance" name="Finance &amp; Comptabilité">
+        <bpmn:flowNodeRef>emettre_facture</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>encaisser_paiement</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_encaissement</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>fin_commande</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="debut_commande" name="Commande reçue d'un client" camunda:formKey="embedded:app:forms/p2-commande.html" camunda:initiator="initiateur">
+      <bpmn:documentation>Le chargé de clientèle export choisit le client (liste lue par Kong), la catégorie et les litres.</bpmn:documentation>
+      <bpmn:outgoing>f_debut_enregistrer</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="enregistrer_commande" name="Enregistrer et confirmer la commande" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Commandes (enregistrement sans réservation) -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/commandes?reserver=false</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ clientId: clientId, categorie: categorie, quantiteL: quantiteL });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/commandes?reserver=false : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/commandes?reserver=false : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="commandeId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="commandeStatut"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).statut;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_debut_enregistrer</bpmn:incoming>
+      <bpmn:outgoing>f_enregistrer_reservation</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="gw_vers_reservation">
+      <bpmn:incoming>f_enregistrer_reservation</bpmn:incoming>
+      <bpmn:incoming>f_fin_attente_reservation</bpmn:incoming>
+      <bpmn:incoming>f_liberer_reservation</bpmn:incoming>
+      <bpmn:outgoing>f_vers_reserver</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="reserver_lot" name="Réserver un lot d'huile disponible" camunda:asyncBefore="true">
+      <bpmn:documentation>L'ESB aval cherche un lot à l'amont et le réserve ; les lots déjà refusés sont exclus.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Commandes (réservation relancée) -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/commandes/${commandeId}/reservation</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ lotsExclus: lotsExclus ? String(lotsExclus).split(',') : [] });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/commandes/{id}/reservation : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/commandes/{id}/reservation : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="lotId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).lotId || null;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="commandeStatut"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).statut;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_vers_reserver</bpmn:incoming>
+      <bpmn:outgoing>f_reserver_dispo</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="gw_lot_disponible" name="Un lot est-il disponible ?">
+      <bpmn:incoming>f_reserver_dispo</bpmn:incoming>
+      <bpmn:outgoing>f_lot_oui</bpmn:outgoing>
+      <bpmn:outgoing>f_lot_non</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="planifier_production" name="Planifier une production et informer le client du délai" camunda:candidateGroups="production" camunda:formKey="embedded:app:forms/p2-planifier.html">
+      <bpmn:documentation>Le chef de production fixe le délai ; le client en est informé. La commande reste ouverte.</bpmn:documentation>
+      <bpmn:incoming>f_lot_non</bpmn:incoming>
+      <bpmn:outgoing>f_planifier_attente</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:eventBasedGateway id="gw_attente_lot">
+      <bpmn:incoming>f_planifier_attente</bpmn:incoming>
+      <bpmn:outgoing>f_attente_minuteur</bpmn:outgoing>
+      <bpmn:outgoing>f_attente_message</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="minuteur_relance" name="Délai de relance écoulé">
+      <bpmn:incoming>f_attente_minuteur</bpmn:incoming>
+      <bpmn:outgoing>f_minuteur_fin</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="Def_MinuteurRelance">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">${delaiRelance}</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="message_lot_disponible" name="Lot disponible (message de P1)">
+      <bpmn:incoming>f_attente_message</bpmn:incoming>
+      <bpmn:outgoing>f_message_fin</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="Def_MessageLot" messageRef="Message_LotDisponible" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="gw_fin_attente">
+      <bpmn:incoming>f_minuteur_fin</bpmn:incoming>
+      <bpmn:incoming>f_message_fin</bpmn:incoming>
+      <bpmn:outgoing>f_fin_attente_reservation</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="delivrer_certificat" name="Délivrer le certificat d'analyse du lot" camunda:asyncBefore="true">
+      <bpmn:documentation>L'ESB amont compare l'acidité maximale des apports du lot à la limite de sa catégorie.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Lots (certificat) -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/lots/${lotId}/certificat</camunda:inputParameter>
+            <camunda:inputParameter name="method">GET</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// GET /amont/lots/{id}/certificat : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('GET /amont/lots/{id}/certificat : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="certificatConforme"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).conforme;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="aciditeMax"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).aciditeMax;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="aciditeLimite"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).aciditeLimite;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="nombreApports"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).nombreApports;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="motifCertificat"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).motif;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_lot_oui</bpmn:incoming>
+      <bpmn:outgoing>f_delivrer_signer</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="signer_certificat" name="Signer le certificat d'analyse" camunda:candidateGroups="qualite" camunda:formKey="embedded:app:forms/p2-certificat.html">
+      <bpmn:documentation>Le responsable qualité signe, ou refuse, le certificat proposé.</bpmn:documentation>
+      <bpmn:incoming>f_delivrer_signer</bpmn:incoming>
+      <bpmn:outgoing>f_signer_certificat</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="gw_certificat" name="Le certificat est-il conforme ?">
+      <bpmn:incoming>f_signer_certificat</bpmn:incoming>
+      <bpmn:outgoing>f_certificat_oui</bpmn:outgoing>
+      <bpmn:outgoing>f_certificat_non</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="liberer_lot" name="Libérer le lot et l'exclure" camunda:asyncBefore="true">
+      <bpmn:documentation>Le lot non conforme est rendu au stock et exclu de la prochaine réservation.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:inputOutput>
+          <camunda:outputParameter name="lotsExclus">${lotsExclus.isEmpty() ? lotId : lotsExclus.concat(',').concat(lotId)}</camunda:outputParameter>
+        </camunda:inputOutput>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/lots/${lotId}/reservation</camunda:inputParameter>
+            <camunda:inputParameter name="method">DELETE</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// DELETE /amont/lots/{id}/reservation : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('DELETE /amont/lots/{id}/reservation : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_certificat_non</bpmn:incoming>
+      <bpmn:outgoing>f_liberer_reservation</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="conditionner" name="Conditionner et préparer l'expédition" camunda:candidateGroups="logistique" camunda:formKey="embedded:app:forms/p2-conditionnement.html">
+      <bpmn:documentation>L'agent logistique saisit le conditionnement, le nombre de colis et le poids brut.</bpmn:documentation>
+      <bpmn:incoming>f_certificat_oui</bpmn:incoming>
+      <bpmn:outgoing>f_conditionner_expedition</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="creer_expedition" name="Établir la liste de colisage" camunda:asyncBefore="true">
+      <bpmn:documentation>Service Expéditions : la liste de colisage porte l'identifiant du lot (traçabilité).</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Expéditions -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/expeditions</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ commandeId: commandeId, conditionnement: conditionnement,
+  nombreColis: nombreColis, poidsBrutKg: poidsBrutKg });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/expeditions : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/expeditions : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="expeditionId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_conditionner_expedition</bpmn:incoming>
+      <bpmn:outgoing>f_expedition_douane</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="formalites_douane" name="Accomplir les formalités douanières" camunda:candidateGroups="logistique" camunda:formKey="embedded:app:forms/p2-douane.html">
+      <bpmn:documentation>Le déclarant reporte le numéro de déclaration obtenu sur le portail de la douane.</bpmn:documentation>
+      <bpmn:incoming>f_expedition_douane</bpmn:incoming>
+      <bpmn:outgoing>f_douane_declaration</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="enregistrer_declaration" name="Enregistrer la déclaration d'exportation" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Expéditions -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/expeditions/${expeditionId}/declaration</camunda:inputParameter>
+            <camunda:inputParameter name="method">PUT</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ numeroDeclaration: numeroDeclaration });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// PUT /aval/expeditions/{id}/declaration : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('PUT /aval/expeditions/{id}/declaration : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="expeditionStatut"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).statut;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_douane_declaration</bpmn:incoming>
+      <bpmn:outgoing>f_declaration_facture</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="emettre_facture" name="Émettre la facture (export Sage)" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Factures -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/factures</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ commandeId: commandeId });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/factures : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/factures : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="factureId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="montantFacture"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).montant;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="devise"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).devise;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_declaration_facture</bpmn:incoming>
+      <bpmn:outgoing>f_facture_encaisser</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="encaisser_paiement" name="Encaisser le paiement" camunda:candidateGroups="finance" camunda:formKey="embedded:app:forms/p2-encaissement.html">
+      <bpmn:documentation>Le comptable clients saisit la référence de l'avis de paiement reçu de la banque.</bpmn:documentation>
+      <bpmn:incoming>f_facture_encaisser</bpmn:incoming>
+      <bpmn:outgoing>f_encaisser_enregistrer</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="enregistrer_encaissement" name="Enregistrer l'encaissement (export Sage)" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Paiements -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/paiements</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ type: 'ENCAISSEMENT_CLIENT', reference: factureId, tiersId: clientId,
+  montant: montantRecu, devise: devise, referenceBancaire: referenceAvis });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/paiements : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/paiements : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="paiementId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_encaisser_enregistrer</bpmn:incoming>
+      <bpmn:outgoing>f_encaissement_fin</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="fin_commande" name="Commande expédiée et payée">
+      <bpmn:incoming>f_encaissement_fin</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="f_debut_enregistrer" sourceRef="debut_commande" targetRef="enregistrer_commande" />
+    <bpmn:sequenceFlow id="f_enregistrer_reservation" sourceRef="enregistrer_commande" targetRef="gw_vers_reservation" />
+    <bpmn:sequenceFlow id="f_vers_reserver" sourceRef="gw_vers_reservation" targetRef="reserver_lot" />
+    <bpmn:sequenceFlow id="f_reserver_dispo" sourceRef="reserver_lot" targetRef="gw_lot_disponible" />
+    <bpmn:sequenceFlow id="f_lot_oui" name="Oui" sourceRef="gw_lot_disponible" targetRef="delivrer_certificat">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${lotId != null}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_lot_non" name="Non" sourceRef="gw_lot_disponible" targetRef="planifier_production">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${lotId == null}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_planifier_attente" sourceRef="planifier_production" targetRef="gw_attente_lot" />
+    <bpmn:sequenceFlow id="f_attente_minuteur" sourceRef="gw_attente_lot" targetRef="minuteur_relance" />
+    <bpmn:sequenceFlow id="f_attente_message" sourceRef="gw_attente_lot" targetRef="message_lot_disponible" />
+    <bpmn:sequenceFlow id="f_minuteur_fin" sourceRef="minuteur_relance" targetRef="gw_fin_attente" />
+    <bpmn:sequenceFlow id="f_message_fin" sourceRef="message_lot_disponible" targetRef="gw_fin_attente" />
+    <bpmn:sequenceFlow id="f_fin_attente_reservation" sourceRef="gw_fin_attente" targetRef="gw_vers_reservation" />
+    <bpmn:sequenceFlow id="f_delivrer_signer" sourceRef="delivrer_certificat" targetRef="signer_certificat" />
+    <bpmn:sequenceFlow id="f_signer_certificat" sourceRef="signer_certificat" targetRef="gw_certificat" />
+    <bpmn:sequenceFlow id="f_certificat_oui" name="Oui" sourceRef="gw_certificat" targetRef="conditionner">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${certificatValide}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_certificat_non" name="Non : autre lot" sourceRef="gw_certificat" targetRef="liberer_lot">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${!certificatValide}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_liberer_reservation" sourceRef="liberer_lot" targetRef="gw_vers_reservation" />
+    <bpmn:sequenceFlow id="f_conditionner_expedition" sourceRef="conditionner" targetRef="creer_expedition" />
+    <bpmn:sequenceFlow id="f_expedition_douane" sourceRef="creer_expedition" targetRef="formalites_douane" />
+    <bpmn:sequenceFlow id="f_douane_declaration" sourceRef="formalites_douane" targetRef="enregistrer_declaration" />
+    <bpmn:sequenceFlow id="f_declaration_facture" sourceRef="enregistrer_declaration" targetRef="emettre_facture" />
+    <bpmn:sequenceFlow id="f_facture_encaisser" sourceRef="emettre_facture" targetRef="encaisser_paiement" />
+    <bpmn:sequenceFlow id="f_encaisser_enregistrer" sourceRef="encaisser_paiement" targetRef="enregistrer_encaissement" />
+    <bpmn:sequenceFlow id="f_encaissement_fin" sourceRef="enregistrer_encaissement" targetRef="fin_commande" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_p2_commande">
+    <bpmndi:BPMNPlane id="BPMNPlane_p2_commande" bpmnElement="Collaboration_p2_commande">
+      <bpmndi:BPMNShape id="Participant_p2_commande_di" bpmnElement="Participant_p2_commande" isHorizontal="true">
+        <dc:Bounds x="160" y="80" width="2478" height="955" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Commercial_di" bpmnElement="Couloir_Commercial" isHorizontal="true">
+        <dc:Bounds x="190" y="80" width="2448" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Production_di" bpmnElement="Couloir_Production" isHorizontal="true">
+        <dc:Bounds x="190" y="230" width="2448" height="345" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Qualite_di" bpmnElement="Couloir_Qualite" isHorizontal="true">
+        <dc:Bounds x="190" y="575" width="2448" height="160" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Logistique_di" bpmnElement="Couloir_Logistique" isHorizontal="true">
+        <dc:Bounds x="190" y="735" width="2448" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Finance_di" bpmnElement="Couloir_Finance" isHorizontal="true">
+        <dc:Bounds x="190" y="885" width="2448" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="debut_commande_di" bpmnElement="debut_commande">
+        <dc:Bounds x="262" y="137" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="225" y="177" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_commande_di" bpmnElement="enregistrer_commande">
+        <dc:Bounds x="380" y="115" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_vers_reservation_di" bpmnElement="gw_vers_reservation" isMarkerVisible="true">
+        <dc:Bounds x="555" y="313" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reserver_lot_di" bpmnElement="reserver_lot">
+        <dc:Bounds x="680" y="298" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_lot_disponible_di" bpmnElement="gw_lot_disponible" isMarkerVisible="true">
+        <dc:Bounds x="855" y="313" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="825" y="269" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="planifier_production_di" bpmnElement="planifier_production">
+        <dc:Bounds x="830" y="408" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_attente_lot_di" bpmnElement="gw_attente_lot">
+        <dc:Bounds x="742" y="423" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="minuteur_relance_di" bpmnElement="minuteur_relance">
+        <dc:Bounds x="652" y="430" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="615" y="386" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="message_lot_disponible_di" bpmnElement="message_lot_disponible">
+        <dc:Bounds x="652" y="510" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="615" y="550" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_fin_attente_di" bpmnElement="gw_fin_attente" isMarkerVisible="true">
+        <dc:Bounds x="555" y="423" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="delivrer_certificat_di" bpmnElement="delivrer_certificat">
+        <dc:Bounds x="980" y="615" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="signer_certificat_di" bpmnElement="signer_certificat">
+        <dc:Bounds x="1130" y="615" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_certificat_di" bpmnElement="gw_certificat" isMarkerVisible="true">
+        <dc:Bounds x="1305" y="630" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1275" y="684" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="liberer_lot_di" bpmnElement="liberer_lot">
+        <dc:Bounds x="1280" y="298" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="conditionner_di" bpmnElement="conditionner">
+        <dc:Bounds x="1430" y="770" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="creer_expedition_di" bpmnElement="creer_expedition">
+        <dc:Bounds x="1580" y="770" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="formalites_douane_di" bpmnElement="formalites_douane">
+        <dc:Bounds x="1730" y="770" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_declaration_di" bpmnElement="enregistrer_declaration">
+        <dc:Bounds x="1880" y="770" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="emettre_facture_di" bpmnElement="emettre_facture">
+        <dc:Bounds x="2030" y="920" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="encaisser_paiement_di" bpmnElement="encaisser_paiement">
+        <dc:Bounds x="2180" y="920" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_encaissement_di" bpmnElement="enregistrer_encaissement">
+        <dc:Bounds x="2330" y="920" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fin_commande_di" bpmnElement="fin_commande">
+        <dc:Bounds x="2512" y="942" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2475" y="982" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_debut_enregistrer_di" bpmnElement="f_debut_enregistrer">
+        <di:waypoint x="298" y="155" />
+        <di:waypoint x="380" y="155" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_enregistrer_reservation_di" bpmnElement="f_enregistrer_reservation">
+        <di:waypoint x="430" y="195" />
+        <di:waypoint x="430" y="338" />
+        <di:waypoint x="555" y="338" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_vers_reserver_di" bpmnElement="f_vers_reserver">
+        <di:waypoint x="605" y="338" />
+        <di:waypoint x="680" y="338" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reserver_dispo_di" bpmnElement="f_reserver_dispo">
+        <di:waypoint x="780" y="338" />
+        <di:waypoint x="855" y="338" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_lot_oui_di" bpmnElement="f_lot_oui">
+        <di:waypoint x="905" y="338" />
+        <di:waypoint x="955" y="338" />
+        <di:waypoint x="955" y="655" />
+        <di:waypoint x="980" y="655" />
+        <bpmndi:BPMNLabel><dc:Bounds x="909" y="316" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_lot_non_di" bpmnElement="f_lot_non">
+        <di:waypoint x="880" y="363" />
+        <di:waypoint x="880" y="408" />
+        <bpmndi:BPMNLabel><dc:Bounds x="886" y="376" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_planifier_attente_di" bpmnElement="f_planifier_attente">
+        <di:waypoint x="830" y="448" />
+        <di:waypoint x="792" y="448" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_attente_minuteur_di" bpmnElement="f_attente_minuteur">
+        <di:waypoint x="742" y="448" />
+        <di:waypoint x="688" y="448" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_attente_message_di" bpmnElement="f_attente_message">
+        <di:waypoint x="768" y="473" />
+        <di:waypoint x="768" y="528" />
+        <di:waypoint x="688" y="528" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_minuteur_fin_di" bpmnElement="f_minuteur_fin">
+        <di:waypoint x="652" y="448" />
+        <di:waypoint x="605" y="448" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_message_fin_di" bpmnElement="f_message_fin">
+        <di:waypoint x="652" y="528" />
+        <di:waypoint x="580" y="528" />
+        <di:waypoint x="580" y="473" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_fin_attente_reservation_di" bpmnElement="f_fin_attente_reservation">
+        <di:waypoint x="580" y="423" />
+        <di:waypoint x="580" y="363" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_delivrer_signer_di" bpmnElement="f_delivrer_signer">
+        <di:waypoint x="1080" y="655" />
+        <di:waypoint x="1130" y="655" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_signer_certificat_di" bpmnElement="f_signer_certificat">
+        <di:waypoint x="1230" y="655" />
+        <di:waypoint x="1305" y="655" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_certificat_oui_di" bpmnElement="f_certificat_oui">
+        <di:waypoint x="1355" y="655" />
+        <di:waypoint x="1405" y="655" />
+        <di:waypoint x="1405" y="810" />
+        <di:waypoint x="1430" y="810" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1359" y="633" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_certificat_non_di" bpmnElement="f_certificat_non">
+        <di:waypoint x="1330" y="630" />
+        <di:waypoint x="1330" y="378" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1336" y="494" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_liberer_reservation_di" bpmnElement="f_liberer_reservation">
+        <di:waypoint x="1330" y="298" />
+        <di:waypoint x="1330" y="244" />
+        <di:waypoint x="580" y="244" />
+        <di:waypoint x="580" y="313" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_conditionner_expedition_di" bpmnElement="f_conditionner_expedition">
+        <di:waypoint x="1530" y="810" />
+        <di:waypoint x="1580" y="810" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_expedition_douane_di" bpmnElement="f_expedition_douane">
+        <di:waypoint x="1680" y="810" />
+        <di:waypoint x="1730" y="810" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_douane_declaration_di" bpmnElement="f_douane_declaration">
+        <di:waypoint x="1830" y="810" />
+        <di:waypoint x="1880" y="810" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_declaration_facture_di" bpmnElement="f_declaration_facture">
+        <di:waypoint x="1980" y="810" />
+        <di:waypoint x="2005" y="810" />
+        <di:waypoint x="2005" y="960" />
+        <di:waypoint x="2030" y="960" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_facture_encaisser_di" bpmnElement="f_facture_encaisser">
+        <di:waypoint x="2130" y="960" />
+        <di:waypoint x="2180" y="960" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_encaisser_enregistrer_di" bpmnElement="f_encaisser_enregistrer">
+        <di:waypoint x="2280" y="960" />
+        <di:waypoint x="2330" y="960" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_encaissement_fin_di" bpmnElement="f_encaissement_fin">
+        <di:waypoint x="2430" y="960" />
+        <di:waypoint x="2512" y="960" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

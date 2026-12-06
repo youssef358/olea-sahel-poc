@@ -1,0 +1,18 @@
+<!-- P1, « Prélever et analyser un échantillon » (Qualité & Laboratoire) : la table DMN classe ensuite l'échantillon -->
+<form role="form" name="analyse">
+  <p class="text-muted">Saisir le résultat du laboratoire. La table de décision « Classer l'échantillon »
+    donne ensuite CONFORME, DECLASSE ou REFUSE.</p>
+  <div class="form-group">
+    <label class="control-label">Apport</label>
+    <input class="form-control" cam-variable-name="apportId" readonly>
+  </div>
+  <div class="form-group">
+    <label for="acidite" class="control-label">Acidité libre (% d'acide oléique)</label>
+    <input id="acidite" type="number" min="0" max="20" step="0.01" class="form-control"
+           cam-variable-name="acidite" cam-variable-type="Double" required>
+  </div>
+  <div class="checkbox">
+    <label><input type="checkbox" cam-variable-name="defautsVisibles" cam-variable-type="Boolean">
+      Défauts visibles (olives abîmées, moisies ou gelées)</label>
+  </div>
+</form>

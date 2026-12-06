@@ -88,6 +88,13 @@
 	</dependencies>
 
 	<repositories>
+		<!-- Étape 3 : dépôt public de MuleSoft, pour les dépendances transitives d'APIkit (build en ligne de commande, sans Studio) -->
+		<repository>
+			<id>mulesoft-public</id>
+			<name>MuleSoft Public Repository</name>
+			<url>https://repository.mulesoft.org/nexus/content/repositories/public/</url>
+			<layout>default</layout>
+		</repository>
 		<repository>
 			<id>anypoint-exchange-v3</id>
 			<name>Anypoint Exchange</name>

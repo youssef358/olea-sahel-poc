@@ -113,10 +113,15 @@ types:
       categorie: Categorie
       quantiteL: number
       lotId?: string | nil
-      statut:
-        type: string
-        enum: [CONFIRMEE, EN_ATTENTE_PRODUCTION, FACTUREE]
+      statut: StatutCommande
       dateCommande: string
+
+  StatutCommande:
+    description: |
+      ENREGISTREE (étape 3 : enregistrée sans réservation), CONFIRMEE (lot réservé),
+      EN_ATTENTE_PRODUCTION, EXPEDIEE (déclaration d'exportation faite), FACTUREE, PAYEE.
+    type: string
+    enum: [ENREGISTREE, CONFIRMEE, EN_ATTENTE_PRODUCTION, EXPEDIEE, FACTUREE, PAYEE]
 
   NouvelleCommande:
     properties:
@@ -139,6 +144,124 @@ types:
     properties:
       commandeId: string
     example: { commandeId: CMD-1A2B3C }
+
+  # ---------------------------------------------------------------------------
+  # Étape 3 : types ajoutés pour les processus P1 et P2 orchestrés par Camunda
+  # ---------------------------------------------------------------------------
+
+  # Amont : bon d'achat d'un apport accepté (P1, « Calculer le montant dû »)
+  BonAchat:
+    description: Montant dû à l'agriculteur pour un apport accepté, au prix du kilo d'olives de la catégorie (TND).
+    properties:
+      id: string
+      apportId: string
+      agriculteurId: string
+      categorie: Categorie
+      poidsKg: number
+      prixKg: number
+      montant: number
+      devise: string
+      dateBon: string
+    example: { id: BA-7F3A21, apportId: APP-0001, agriculteurId: AGR-001, categorie: EXTRA_VIERGE_BIO, poidsKg: 3200, prixKg: 2.4, montant: 7680, devise: TND, dateBon: "2026-12-06T10:15:00" }
+
+  # Amont : certificat d'analyse d'un lot (P2, « Délivrer le certificat d'analyse »)
+  Certificat:
+    description: Acidité maximale des apports acceptés du lot, comparée à la limite de sa catégorie.
+    properties:
+      lotId: string
+      categorie: Categorie
+      nombreApports: integer
+      aciditeMax: number | nil
+      aciditeLimite: number
+      conforme: boolean
+      motif: string
+      dateCertificat: string
+    example: { lotId: LOT-2026-003, categorie: EXTRA_VIERGE, nombreApports: 2, aciditeMax: 0.95, aciditeLimite: 0.8, conforme: false, motif: "Acidité maximale 0,95 % au-dessus de la limite de 0,8 % (EXTRA_VIERGE)", dateCertificat: "2026-12-06T10:20:00" }
+
+  # Aval : relance de la réservation d'une commande, en excluant les lots déjà refusés
+  DemandeReservationCommande:
+    properties:
+      lotsExclus?: string[]
+    example: { lotsExclus: [LOT-2026-003] }
+
+  # Aval : service Expéditions (liste de colisage et déclaration d'exportation)
+  NouvelleExpedition:
+    properties:
+      commandeId: string
+      conditionnement: string
+      nombreColis:
+        type: integer
+        minimum: 1
+      poidsBrutKg:
+        type: number
+        minimum: 1
+    example: { commandeId: CMD-1A2B3C, conditionnement: "Bidons inox 20 L", nombreColis: 25, poidsBrutKg: 520 }
+
+  StatutExpedition:
+    type: string
+    enum: [PREPAREE, DEDOUANEE]
+
+  Expedition:
+    description: Liste de colisage ; elle porte l'identifiant du lot pour la traçabilité.
+    properties:
+      id: string
+      commandeId: string
+      clientId: string
+      lotId: string
+      categorie: Categorie
+      quantiteL: number
+      conditionnement: string
+      nombreColis: integer
+      poidsBrutKg: number
+      statut: StatutExpedition
+      numeroDeclaration?: string | nil
+      dateExpedition: string
+      dateDeclaration?: string | nil
+
+  DeclarationExport:
+    properties:
+      numeroDeclaration:
+        type: string
+        minLength: 4
+    example: { numeroDeclaration: "EX1-2026-004512" }
+
+  # Aval : service Paiements (virements aux agriculteurs, encaissements des clients)
+  TypePaiement:
+    type: string
+    enum: [VIREMENT_AGRICULTEUR, ENCAISSEMENT_CLIENT]
+
+  NouveauPaiement:
+    description: |
+      Références et montant seulement : un virement à un agriculteur porte l'identifiant du bon d'achat
+      et de l'agriculteur, sans copie des données de l'amont (principe 1).
+    properties:
+      type: TypePaiement
+      reference:
+        description: Bon d'achat (virement) ou facture (encaissement).
+        type: string
+      tiersId:
+        description: Agriculteur (virement) ou client (encaissement).
+        type: string
+      montant:
+        type: number
+        minimum: 0.001
+      devise: string
+      libelle?: string
+      referenceBancaire?: string
+    example: { type: VIREMENT_AGRICULTEUR, reference: BA-7F3A21, tiersId: AGR-001, montant: 7680, devise: TND, libelle: "Apport APP-0001" }
+
+  Paiement:
+    properties:
+      id: string
+      type: TypePaiement
+      reference: string
+      tiersId: string
+      montant: number
+      devise: string
+      libelle?: string | nil
+      referenceBancaire?: string | nil
+      datePaiement: string
+      fichierSage: string
 
   Erreur:
     properties:

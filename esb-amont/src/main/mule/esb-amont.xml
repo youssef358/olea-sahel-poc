@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- ESB amont : agriculteurs, apports, analyses, lots -->
+<!-- ESB amont : agriculteurs, apports, analyses, lots ; étape 3 (L6) : recherche par CIN, bons d achat, certificats, libération de lot -->
 <mule xmlns="http://www.mulesoft.org/schema/mule/core"
       xmlns:http="http://www.mulesoft.org/schema/mule/http"
       xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
@@ -106,8 +106,10 @@ output application/json
 
     <!-- Agriculteurs -->
     <flow name="get:\agriculteurs:amont-config">
+        <!-- Étape 3 : filtre facultatif ?cin= (P1, « Identifier l'agriculteur ») -->
         <db:select config-ref="amont-db">
-            <db:sql>SELECT * FROM agriculteur ORDER BY id</db:sql>
+            <db:sql>SELECT * FROM agriculteur WHERE (:cin = '' OR cin = :cin) ORDER BY id</db:sql>
+            <db:input-parameters>#[{cin: attributes.queryParams.cin default ''}]</db:input-parameters>
         </db:select>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
 import * from olea::canonique
@@ -144,7 +146,7 @@ newId("AGR")]]></ee:set-variable></ee:variables>
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Agriculteur introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Agriculteur introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -172,7 +174,7 @@ output application/java
     referenceExterne: payload.num_livraison
 }]]></ee:set-variable></ee:variables>
         </ee:transform>
-        <logger level="INFO" message="#['Livraison PesagePro ' ++ payload.num_livraison ++ ' reçue']"/>
+        <logger level="INFO" message="#[output application/java --- 'Livraison PesagePro ' ++ payload.num_livraison ++ ' reçue']"/>
         <flow-ref name="creer-apport"/>
     </flow>
 
@@ -183,7 +185,7 @@ output application/java
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Agriculteur inconnu : ' ++ (vars.nouvelApport.agriculteurId default '') ++ '']"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Agriculteur inconnu : ' ++ (vars.nouvelApport.agriculteurId default '') ++ '']"/>
             </when>
         </choice>
         <ee:transform>
@@ -213,7 +215,7 @@ newId("APP")]]></ee:set-variable></ee:variables>
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Apport introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Apport introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -233,7 +235,7 @@ apport(payload[0])]]></ee:set-payload></ee:message></ee:transform>
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Apport introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Apport introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform>
@@ -254,7 +256,7 @@ var r = norm(payload[0])
         </ee:transform>
         <choice>
             <when expression="#[vars.ctx.statutActuel != 'RECU']">
-                <raise-error type="OLEA:CONFLICT" description="#['Apport déjà analysé (statut ' ++ vars.ctx.statutActuel ++ ')']"/>
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Apport déjà analysé (statut ' ++ vars.ctx.statutActuel ++ ')']"/>
             </when>
         </choice>
         <choice doc:name="Qualité conforme ?">
@@ -263,7 +265,7 @@ var r = norm(payload[0])
                     <db:sql>UPDATE apport SET statut = 'REFUSE', acidite = :acidite WHERE id = :id</db:sql>
                     <db:input-parameters>#[{id: vars.id, acidite: vars.analyse.acidite}]</db:input-parameters>
                 </db:update>
-                <logger level="INFO" message="#['Apport ' ++ vars.id ++ ' refusé']"/>
+                <logger level="INFO" message="#[output application/java --- 'Apport ' ++ vars.id ++ ' refusé']"/>
             </when>
             <otherwise>
                 <flow-ref name="affecter-apport-a-un-lot"/>
@@ -304,8 +306,82 @@ output application/java
             <db:sql>UPDATE apport SET statut = :statut, acidite = :acidite, lot_id = :lotId WHERE id = :id</db:sql>
             <db:input-parameters>#[{id: vars.id, statut: vars.analyse.statut, acidite: vars.analyse.acidite, lotId: vars.lotId}]</db:input-parameters>
         </db:update>
-        <logger level="INFO" message="#['Apport ' ++ vars.id ++ ' (' ++ vars.analyse.statut ++ ') affecté au lot ' ++ vars.lotId]"/>
+        <logger level="INFO" message="#[output application/java --- 'Apport ' ++ vars.id ++ ' (' ++ vars.analyse.statut ++ ') affecté au lot ' ++ vars.lotId]"/>
     </sub-flow>
+
+    <!-- ===================================================================
+         Étape 3 - Bon d'achat de l'apport (P1, « Calculer le montant dû »)
+         Prix au kilo d'olives selon la catégorie du lot (config.properties, TND).
+         Idempotent : Camunda peut rejouer l'appel après une panne sans créer un second bon.
+         =================================================================== -->
+    <flow name="post:\apports\(id)\bon-achat:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT a.id, a.agriculteur_id, a.poids_kg, a.statut, l.categorie FROM apport a LEFT JOIN lot l ON l.id = a.lot_id WHERE a.id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Apport introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="apport"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+norm(payload[0])]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <choice doc:name="Apport payable ?">
+            <when expression="#[vars.apport.statut == 'REFUSE']">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Apport ' ++ vars.id ++ ' refusé : aucun bon d achat']"/>
+            </when>
+            <when expression="#[vars.apport.statut == 'RECU']">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Apport ' ++ vars.id ++ ' pas encore analysé']"/>
+            </when>
+        </choice>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT id FROM bon_achat WHERE apport_id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice doc:name="Bon déjà émis ?">
+            <when expression="#[isEmpty(payload)]">
+                <ee:transform>
+                    <ee:variables>
+                        <ee:set-variable variableName="bonId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("BA")]]></ee:set-variable>
+                        <ee:set-variable variableName="prixKg"><![CDATA[%dw 2.0
+output application/java
+---
+p("prix.kg." ++ vars.apport.categorie) as Number]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <db:insert config-ref="amont-db">
+                    <db:sql>INSERT INTO bon_achat (id, apport_id, agriculteur_id, categorie, poids_kg, prix_kg, montant, devise, date_bon) VALUES (:id, :apportId, :agriculteurId, :categorie, :poidsKg, :prixKg, :montant, 'TND', CURRENT_TIMESTAMP)</db:sql>
+                    <db:input-parameters>#[{id: vars.bonId, apportId: vars.id, agriculteurId: vars.apport.agriculteur_id, categorie: vars.apport.categorie, poidsKg: vars.apport.poids_kg, prixKg: vars.prixKg, montant: round(vars.apport.poids_kg * vars.prixKg * 1000) / 1000}]</db:input-parameters>
+                </db:insert>
+                <logger level="INFO" message="#[output application/java --- 'Bon d achat ' ++ vars.bonId ++ ' émis pour l apport ' ++ vars.id]"/>
+                <set-variable variableName="codeRetour" value="201"/>
+            </when>
+            <otherwise>
+                <logger level="INFO" message="#[output application/java --- 'Bon d achat déjà émis pour l apport ' ++ vars.id]"/>
+                <set-variable variableName="codeRetour" value="200"/>
+            </otherwise>
+        </choice>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM bon_achat WHERE apport_id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+bonAchat(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+        <set-variable variableName="httpStatus" value="#[vars.codeRetour]"/>
+    </flow>
 
     <!-- Lots -->
     <flow name="get:\lots:amont-config">
@@ -332,7 +408,7 @@ payload map lot($)]]></ee:set-payload></ee:message></ee:transform>
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Lot introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Lot introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -354,9 +430,66 @@ lot(payload[0])]]></ee:set-payload></ee:message></ee:transform>
         <flow-ref name="lire-lot"/>
         <choice>
             <when expression="#[vars.modifies == 0]">
-                <raise-error type="OLEA:CONFLICT" description="#['Lot ' ++ vars.id ++ ' déjà réservé par la commande ' ++ (payload.commandeId default '?')]"/>
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Lot ' ++ vars.id ++ ' déjà réservé par la commande ' ++ (payload.commandeId default '?')]"/>
             </when>
         </choice>
+    </flow>
+
+    <!-- ===================================================================
+         Étape 3 - Libérer un lot (P2, certificat non conforme)
+         Idempotent : un lot déjà en stock est renvoyé tel quel.
+         =================================================================== -->
+    <flow name="delete:\lots\(id)\reservation:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-lot"/>
+        <choice>
+            <when expression="#[payload.statut == 'EXPEDIE']">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Lot ' ++ vars.id ++ ' déjà expédié']"/>
+            </when>
+        </choice>
+        <db:update config-ref="amont-db">
+            <db:sql>UPDATE lot SET statut = 'EN_STOCK', commande_id = NULL WHERE id = :id AND statut = 'RESERVE'</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:update>
+        <logger level="INFO" message="#[output application/java --- 'Lot ' ++ vars.id ++ ' rendu au stock (' ++ (payload.affectedRows as String) ++ ' ligne modifiée)']"/>
+        <flow-ref name="lire-lot"/>
+    </flow>
+
+    <!-- ===================================================================
+         Étape 3 - Certificat d'analyse du lot (P2, « Délivrer le certificat d'analyse »)
+         Acidité maximale des apports acceptés, comparée à la limite de la catégorie.
+         =================================================================== -->
+    <flow name="get:\lots\(id)\certificat:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-lot"/>
+        <set-variable variableName="lot" value="#[payload]"/>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT COUNT(*) AS nombre, MAX(acidite) AS acidite_max FROM apport WHERE lot_id = :id AND statut &lt;&gt; 'REFUSE'</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+var r = norm(payload[0])
+var limite = p("certificat.acidite.max." ++ vars.lot.categorie) as Number
+var nombre = (r.nombre default 0) as Number
+var maxi = r.acidite_max
+var conforme = nombre > 0 and maxi != null and (maxi as Number) <= limite
+fun virgule(n) = (n as String) replace "." with ","
+---
+{
+    lotId: vars.lot.id,
+    categorie: vars.lot.categorie,
+    nombreApports: nombre,
+    aciditeMax: maxi,
+    aciditeLimite: limite,
+    conforme: conforme,
+    motif: if (nombre == 0) "Aucun apport accepté dans le lot"
+           else if (conforme) "Acidité maximale " ++ virgule(maxi) ++ " % dans la limite de " ++ virgule(limite) ++ " % (" ++ vars.lot.categorie ++ ")"
+           else "Acidité maximale " ++ virgule(maxi) ++ " % au-dessus de la limite de " ++ virgule(limite) ++ " % (" ++ vars.lot.categorie ++ ")",
+    dateCertificat: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss"}
+}]]></ee:set-payload></ee:message></ee:transform>
+        <logger level="INFO" message="#[output application/java --- 'Certificat du lot ' ++ vars.id ++ ' : ' ++ (if (payload.conforme) 'conforme' else 'non conforme')]"/>
     </flow>
 
     <flow name="get:\lots\(id)\tracabilite:amont-config">

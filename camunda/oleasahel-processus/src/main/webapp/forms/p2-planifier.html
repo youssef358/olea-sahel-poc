@@ -1,0 +1,20 @@
+<!-- P2, « Planifier une production et informer le client du délai » (Production) -->
+<form role="form" name="planifier">
+  <p class="text-muted">Aucun lot en stock ne couvre la commande. Fixer le délai de production et informer le client.
+    La commande reste ouverte : la réservation est relancée à la fin du délai, ou dès qu'un lot de la catégorie est signalé par P1.</p>
+  <div class="form-group">
+    <label class="control-label">Commande</label>
+    <input class="form-control" cam-variable-name="commandeId" readonly>
+    <input class="form-control" cam-variable-name="categorie" readonly>
+    <input class="form-control" cam-variable-name="quantiteL" readonly>
+  </div>
+  <div class="form-group">
+    <label for="delaiProductionJours" class="control-label">Délai de production annoncé (jours)</label>
+    <input id="delaiProductionJours" type="number" min="1" step="1" class="form-control"
+           cam-variable-name="delaiProductionJours" cam-variable-type="Long" required>
+  </div>
+  <div class="form-group">
+    <label for="messageClient" class="control-label">Message envoyé au client</label>
+    <textarea id="messageClient" rows="3" class="form-control" cam-variable-name="messageClient" cam-variable-type="String" required></textarea>
+  </div>
+</form>

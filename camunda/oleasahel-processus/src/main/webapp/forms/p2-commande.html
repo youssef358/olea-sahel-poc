@@ -1,0 +1,62 @@
+<!-- P2, événement de début « Commande reçue d'un client » (Commercial & Export) -->
+<form role="form" name="commande">
+  <p class="text-muted">Saisir la commande reçue de l'importateur. La liste des clients est lue
+    dans l'ESB aval, à travers la passerelle Kong.</p>
+  <div class="form-group">
+    <label for="clientId" class="control-label">Client</label>
+    <select id="clientId" class="form-control" cam-variable-name="clientId" cam-variable-type="String" required>
+      <option value="">Chargement de la liste des clients...</option>
+    </select>
+    <p class="help-block text-danger" id="erreurClients" style="display: none"></p>
+  </div>
+  <div class="form-group">
+    <label for="categorie" class="control-label">Catégorie d'huile</label>
+    <select id="categorie" class="form-control" cam-variable-name="categorie" cam-variable-type="String" required>
+      <option value="EXTRA_VIERGE_BIO">Extra vierge biologique</option>
+      <option value="EXTRA_VIERGE">Extra vierge</option>
+      <option value="LAMPANTE">Lampante</option>
+    </select>
+  </div>
+  <div class="form-group">
+    <label for="quantiteL" class="control-label">Quantité (litres)</label>
+    <input id="quantiteL" type="number" min="1" step="1" class="form-control"
+           cam-variable-name="quantiteL" cam-variable-type="Long" required>
+  </div>
+
+  <script cam-script type="text/form-script">
+    // Liste des clients lue par Kong (route /api/aval, consommateur « formulaires-tasklist »).
+    // CLÉ DE TEST pour la démo locale : en exploitation, le navigateur ne porterait pas de clé
+    // (passage par un service du serveur ou jeton OAuth, travail de l'étape 4).
+    var PASSERELLE = 'http://localhost:8000/api/aval/clients';
+    var CLE_TEST = 'test-tasklist-WGeUqlpzW0';
+
+    camForm.on('form-loaded', function () {
+      var liste = document.getElementById('clientId');
+      // Les options arrivent après la compilation du formulaire par AngularJS, qui ne les connaît pas :
+      // on recopie donc le choix dans le modèle AngularJS, sinon le champ reste « requis » et Start grisé.
+      liste.addEventListener('change', function () {
+        var modele = angular.element(liste).controller('ngModel');
+        $scope.$apply(function () { modele.$setViewValue(liste.value); });
+      });
+      fetch(PASSERELLE, { headers: { 'apikey': CLE_TEST, 'Accept': 'application/json' } })
+        .then(function (reponse) {
+          if (!reponse.ok) { throw new Error('HTTP ' + reponse.status); }
+          return reponse.json();
+        })
+        .then(function (clients) {
+          liste.innerHTML = '<option value="">Choisir un client</option>';
+          clients.forEach(function (c) {
+            var option = document.createElement('option');
+            option.value = c.id;
+            option.textContent = c.id + ' - ' + c.raisonSociale + ' (' + c.pays + ')';
+            liste.appendChild(option);
+          });
+        })
+        .catch(function (erreur) {
+          var message = document.getElementById('erreurClients');
+          message.textContent = 'Liste des clients indisponible (passerelle Kong) : ' + erreur.message;
+          message.style.display = 'block';
+        });
+    });
+  </script>
+</form>

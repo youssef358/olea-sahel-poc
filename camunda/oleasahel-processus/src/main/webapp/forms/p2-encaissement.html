@@ -1,0 +1,20 @@
+<!-- P2, « Encaisser le paiement » (Finance & Comptabilité, comptable clients) -->
+<form role="form" name="encaissement">
+  <p class="text-muted">Saisir l'avis de paiement reçu de la banque. L'encaissement est enregistré par le service Paiements
+    et exporté vers Sage 100 ; la commande passe au statut PAYEE.</p>
+  <div class="form-group">
+    <label class="control-label">Facture, montant et devise</label>
+    <input class="form-control" cam-variable-name="factureId" readonly>
+    <input class="form-control" cam-variable-name="montantFacture" readonly>
+    <input class="form-control" cam-variable-name="devise" readonly>
+  </div>
+  <div class="form-group">
+    <label for="referenceAvis" class="control-label">Référence de l'avis de paiement</label>
+    <input id="referenceAvis" class="form-control" cam-variable-name="referenceAvis" cam-variable-type="String" required placeholder="AVIS-2026-0778">
+  </div>
+  <div class="form-group">
+    <label for="montantRecu" class="control-label">Montant reçu</label>
+    <input id="montantRecu" type="number" min="0.01" step="0.01" class="form-control"
+           cam-variable-name="montantRecu" cam-variable-type="Double" required>
+  </div>
+</form>

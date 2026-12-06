@@ -1,0 +1,557 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Processus P1 « Réception et paiement des apports d'olives » (vue 04 de l'étape 2), exécutable dans Camunda 7.
+  Un couloir par département. Les tâches de service appellent l'ESB amont et le service Paiements de l'ESB aval
+  à travers la passerelle Kong (${apiBase}, clé ${apiKey}, posées au démarrage par ConfigurationPasserelle).
+  Toutes les tâches de service sont asynchrones avec 3 essais à 10 s d'intervalle (R3/PT10S) : un ESB arrêté
+  produit un incident dans Cockpit au lieu de perdre l'apport.
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_p1_apports"
+                  targetNamespace="http://oleasahel.tn/bpmn"
+                  exporter="Camunda Modeler" exporterVersion="5.0.0"
+                  modeler:executionPlatform="Camunda Platform" modeler:executionPlatformVersion="7.18.0">
+  <bpmn:collaboration id="Collaboration_p1_apports">
+    <bpmn:participant id="Participant_p1_apports" name="Oléa Sahel - P1 Réception et paiement des apports" processRef="p1-apports" />
+  </bpmn:collaboration>
+  <bpmn:message id="Message_LotDisponible" name="LotDisponible" />
+  <bpmn:process id="p1-apports" name="P1 - Réception et paiement des apports d'olives" isExecutable="true" camunda:candidateStarterGroups="approvisionnement" camunda:historyTimeToLive="180" camunda:versionTag="etape3">
+    <bpmn:extensionElements><camunda:executionListener class="tn.oleasahel.processus.ConfigurationPasserelle" event="start" /></bpmn:extensionElements>
+    <bpmn:laneSet id="LaneSet_p1_apports">
+      <bpmn:lane id="Couloir_Approvisionnement" name="Approvisionnement agricole">
+        <bpmn:flowNodeRef>debut_arrivee</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>identifier_agriculteur</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_agriculteur_connu</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_agriculteur</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>creer_fiche_agriculteur</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_fiche_prete</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>peser_apport</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_pesee</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>refuser_apport</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>fin_refus</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>calculer_montant</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Qualite" name="Qualité &amp; Laboratoire">
+        <bpmn:flowNodeRef>analyser_echantillon</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>classer_echantillon</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>enregistrer_analyse</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_classement</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>gw_apport_accepte</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>fork_apport_accepte</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Production" name="Production (Huilerie)">
+        <bpmn:flowNodeRef>consulter_lot</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>affecter_lot</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>signaler_lot</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>fin_lot</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Couloir_Finance" name="Finance &amp; Comptabilité">
+        <bpmn:flowNodeRef>valider_bon_achat</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>payer_agriculteur</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>fin_paye</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="debut_arrivee" name="Un agriculteur arrive au moulin" camunda:formKey="embedded:app:forms/p1-arrivee.html" camunda:initiator="initiateur">
+      <bpmn:documentation>L'agent de réception saisit le numéro de CIN de l'agriculteur.</bpmn:documentation>
+      <bpmn:outgoing>f_debut_identifier</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="identifier_agriculteur" name="Identifier l'agriculteur" camunda:asyncBefore="true">
+      <bpmn:documentation>Recherche dans le référentiel unique des agriculteurs (ESB amont), par CIN.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Agriculteurs -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/agriculteurs?cin=${cin}</camunda:inputParameter>
+            <camunda:inputParameter name="method">GET</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// GET /amont/agriculteurs?cin : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('GET /amont/agriculteurs?cin : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurConnu"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).length > 0;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurId"><camunda:script scriptFormat="javascript"><![CDATA[var l = JSON.parse(response); l.length > 0 ? l[0].id : null;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurNom"><camunda:script scriptFormat="javascript"><![CDATA[var l = JSON.parse(response); l.length > 0 ? l[0].nom : null;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurBio"><camunda:script scriptFormat="javascript"><![CDATA[var l = JSON.parse(response); l.length > 0 ? l[0].bio : null;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_debut_identifier</bpmn:incoming>
+      <bpmn:outgoing>f_identifier_connu</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="gw_agriculteur_connu" name="L'agriculteur est-il connu ?">
+      <bpmn:incoming>f_identifier_connu</bpmn:incoming>
+      <bpmn:outgoing>f_connu_oui</bpmn:outgoing>
+      <bpmn:outgoing>f_connu_non</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="enregistrer_agriculteur" name="Enregistrer le nouvel agriculteur" camunda:candidateGroups="approvisionnement" camunda:formKey="embedded:app:forms/p1-enregistrer-agriculteur.html">
+      <bpmn:documentation>Fiche créée une seule fois, dans le référentiel unique (zéro double saisie).</bpmn:documentation>
+      <bpmn:incoming>f_connu_non</bpmn:incoming>
+      <bpmn:outgoing>f_enregistrer_creer</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="creer_fiche_agriculteur" name="Créer la fiche agriculteur" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Agriculteurs -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/agriculteurs</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ nom: nom, cin: cin, region: execution.getVariable('region'),
+  telephone: execution.getVariable('telephone'), bio: execution.getVariable('bio') == true });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /amont/agriculteurs : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /amont/agriculteurs : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurNom"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).nom;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="agriculteurBio"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).bio;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_enregistrer_creer</bpmn:incoming>
+      <bpmn:outgoing>f_creer_fiche</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="gw_fiche_prete">
+      <bpmn:incoming>f_connu_oui</bpmn:incoming>
+      <bpmn:incoming>f_creer_fiche</bpmn:incoming>
+      <bpmn:outgoing>f_fiche_peser</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="peser_apport" name="Peser l'apport" camunda:candidateGroups="approvisionnement" camunda:formKey="embedded:app:forms/p1-pesee.html">
+      <bpmn:documentation>Simule le pont-bascule : numéro du bon de pesée PesagePro et poids net.</bpmn:documentation>
+      <bpmn:incoming>f_fiche_peser</bpmn:incoming>
+      <bpmn:outgoing>f_peser_enregistrer</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="enregistrer_pesee" name="Enregistrer la pesée (format PesagePro)" camunda:asyncBefore="true">
+      <bpmn:documentation>L'ESB amont traduit le format PesagePro en type commun Apport.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Apports -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/apports/import-pesagepro</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[// Format du logiciel PesagePro : l'ESB amont le traduit en Apport
+JSON.stringify({ num_livraison: numeroBonPesee, code_fournisseur: agriculteurId, poids_net_kg: poidsNetKg });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /amont/apports/import-pesagepro : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /amont/apports/import-pesagepro : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="apportId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_peser_enregistrer</bpmn:incoming>
+      <bpmn:outgoing>f_pesee_analyser</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="analyser_echantillon" name="Prélever et analyser un échantillon" camunda:candidateGroups="qualite" camunda:formKey="embedded:app:forms/p1-analyse.html">
+      <bpmn:documentation>Le technicien de laboratoire saisit l'acidité et les défauts visibles.</bpmn:documentation>
+      <bpmn:incoming>f_pesee_analyser</bpmn:incoming>
+      <bpmn:outgoing>f_analyser_classer</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:businessRuleTask id="classer_echantillon" name="Classer l'échantillon" camunda:decisionRef="classer-echantillon">
+      <bpmn:documentation>Table DMN classer-echantillon : CONFORME, DECLASSE ou REFUSE, avec le motif.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:inputOutput>
+          <camunda:outputParameter name="statutAnalyse">${decisionResult.getSingleResult().statut}</camunda:outputParameter>
+          <camunda:outputParameter name="motifAnalyse">${decisionResult.getSingleResult().motif}</camunda:outputParameter>
+        </camunda:inputOutput>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_analyser_classer</bpmn:incoming>
+      <bpmn:outgoing>f_classer_enregistrer</bpmn:outgoing>
+    </bpmn:businessRuleTask>
+    <bpmn:serviceTask id="enregistrer_analyse" name="Enregistrer le résultat d'analyse" camunda:asyncBefore="true">
+      <bpmn:documentation>L'ESB amont enregistre le bulletin d'analyse et affecte l'apport au lot de sa catégorie.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Analyses -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/apports/${apportId}/analyse</camunda:inputParameter>
+            <camunda:inputParameter name="method">PUT</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[JSON.stringify({ statut: statutAnalyse, acidite: acidite });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// PUT /amont/apports/{id}/analyse : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('PUT /amont/apports/{id}/analyse : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="lotId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).lotId || null;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_classer_enregistrer</bpmn:incoming>
+      <bpmn:outgoing>f_enregistrer_classement</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="gw_classement" name="Conforme, déclassé ou refusé ?">
+      <bpmn:incoming>f_enregistrer_classement</bpmn:incoming>
+      <bpmn:outgoing>f_conforme</bpmn:outgoing>
+      <bpmn:outgoing>f_declasse</bpmn:outgoing>
+      <bpmn:outgoing>f_refuse</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="refuser_apport" name="Refuser l'apport et informer l'agriculteur" camunda:candidateGroups="approvisionnement" camunda:formKey="embedded:app:forms/p1-refus.html">
+      <bpmn:documentation>L'agent de réception remet l'avis de refus à l'agriculteur, avec le motif de la table DMN.</bpmn:documentation>
+      <bpmn:incoming>f_refuse</bpmn:incoming>
+      <bpmn:outgoing>f_refus_fin</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="fin_refus" name="Apport refusé, agriculteur notifié">
+      <bpmn:incoming>f_refus_fin</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="gw_apport_accepte">
+      <bpmn:incoming>f_conforme</bpmn:incoming>
+      <bpmn:incoming>f_declasse</bpmn:incoming>
+      <bpmn:outgoing>f_accepte_fork</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:parallelGateway id="fork_apport_accepte">
+      <bpmn:incoming>f_accepte_fork</bpmn:incoming>
+      <bpmn:outgoing>f_fork_lot</bpmn:outgoing>
+      <bpmn:outgoing>f_fork_montant</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="consulter_lot" name="Consulter le lot d'affectation" camunda:asyncBefore="true">
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Lots -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/lots/${lotId}</camunda:inputParameter>
+            <camunda:inputParameter name="method">GET</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// GET /amont/lots/{id} : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('GET /amont/lots/{id} : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="lotCategorie"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).categorie;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="lotVolumeL"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).volumeL;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_fork_lot</bpmn:incoming>
+      <bpmn:outgoing>f_consulter_affecter</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="affecter_lot" name="Affecter l'apport à un lot" camunda:candidateGroups="production" camunda:formKey="embedded:app:forms/p1-affectation-lot.html">
+      <bpmn:documentation>Le chef de production confirme le lot de trituration et la cuve.</bpmn:documentation>
+      <bpmn:incoming>f_consulter_affecter</bpmn:incoming>
+      <bpmn:outgoing>f_affecter_signaler</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:intermediateThrowEvent id="signaler_lot" name="Lot disponible signalé">
+      <bpmn:documentation>Réveille les commandes de P2 qui attendent un lot de cette catégorie (message LotDisponible).</bpmn:documentation>
+      <bpmn:incoming>f_affecter_signaler</bpmn:incoming>
+      <bpmn:outgoing>f_signaler_fin</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="Def_SignalerLot" messageRef="Message_LotDisponible" camunda:class="tn.oleasahel.processus.SignalerLotDisponible" />
+    </bpmn:intermediateThrowEvent>
+    <bpmn:endEvent id="fin_lot" name="Apport affecté à un lot">
+      <bpmn:incoming>f_signaler_fin</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="calculer_montant" name="Calculer le montant dû (bon d'achat)" camunda:asyncBefore="true">
+      <bpmn:documentation>Prix au kilo selon la catégorie du lot : le déclassé est payé moins cher.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB amont, service Apports (bon d'achat) -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/amont/apports/${apportId}/bon-achat</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /amont/apports/{id}/bon-achat : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /amont/apports/{id}/bon-achat : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="bonAchatId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="montantDu"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).montant;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="prixKg"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).prixKg;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="categorieAchat"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).categorie;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_fork_montant</bpmn:incoming>
+      <bpmn:outgoing>f_montant_valider</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="valider_bon_achat" name="Valider le bon d'achat" camunda:candidateGroups="finance" camunda:formKey="embedded:app:forms/p1-bon-achat.html">
+      <bpmn:documentation>Le comptable fournisseurs vérifie le bon d'achat avant le virement.</bpmn:documentation>
+      <bpmn:incoming>f_montant_valider</bpmn:incoming>
+      <bpmn:outgoing>f_valider_payer</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="payer_agriculteur" name="Payer l'agriculteur (virement, export Sage)" camunda:asyncBefore="true">
+      <bpmn:documentation>L'ESB aval enregistre le virement et écrit le fichier d'import Sage 100.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- Kong -&gt; ESB aval, service Paiements -->
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+        <camunda:connector>
+          <camunda:inputOutput>
+            <camunda:inputParameter name="url">${apiBase}/aval/paiements</camunda:inputParameter>
+            <camunda:inputParameter name="method">POST</camunda:inputParameter>
+            <camunda:inputParameter name="headers"><camunda:map><camunda:entry key="Content-Type">application/json</camunda:entry><camunda:entry key="Accept">application/json</camunda:entry><camunda:entry key="apikey">${apiKey}</camunda:entry></camunda:map></camunda:inputParameter>
+            <camunda:inputParameter name="payload"><camunda:script scriptFormat="javascript"><![CDATA[// Seulement des références et le montant : l'aval ne copie pas les données de l'amont (principe 1)
+JSON.stringify({ type: 'VIREMENT_AGRICULTEUR', reference: bonAchatId, tiersId: agriculteurId,
+  montant: montantDu, devise: 'TND', libelle: 'Apport ' + apportId });]]></camunda:script></camunda:inputParameter>
+            <camunda:outputParameter name="httpStatus"><camunda:script scriptFormat="javascript"><![CDATA[// POST /aval/paiements : une réponse hors 2xx est une erreur technique (nouvel essai, puis incident)
+if (statusCode < 200 || statusCode > 299) { throw new Error('POST /aval/paiements : HTTP ' + statusCode + ' ' + response); }
+statusCode;]]></camunda:script></camunda:outputParameter>
+            <camunda:outputParameter name="paiementId"><camunda:script scriptFormat="javascript"><![CDATA[JSON.parse(response).id;]]></camunda:script></camunda:outputParameter>
+          </camunda:inputOutput>
+          <camunda:connectorId>http-connector</camunda:connectorId>
+        </camunda:connector>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_valider_payer</bpmn:incoming>
+      <bpmn:outgoing>f_payer_fin</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="fin_paye" name="Agriculteur payé">
+      <bpmn:incoming>f_payer_fin</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="f_debut_identifier" sourceRef="debut_arrivee" targetRef="identifier_agriculteur" />
+    <bpmn:sequenceFlow id="f_identifier_connu" sourceRef="identifier_agriculteur" targetRef="gw_agriculteur_connu" />
+    <bpmn:sequenceFlow id="f_connu_oui" name="Oui" sourceRef="gw_agriculteur_connu" targetRef="gw_fiche_prete">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${agriculteurConnu}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_connu_non" name="Non" sourceRef="gw_agriculteur_connu" targetRef="enregistrer_agriculteur">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${!agriculteurConnu}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_enregistrer_creer" sourceRef="enregistrer_agriculteur" targetRef="creer_fiche_agriculteur" />
+    <bpmn:sequenceFlow id="f_creer_fiche" sourceRef="creer_fiche_agriculteur" targetRef="gw_fiche_prete" />
+    <bpmn:sequenceFlow id="f_fiche_peser" sourceRef="gw_fiche_prete" targetRef="peser_apport" />
+    <bpmn:sequenceFlow id="f_peser_enregistrer" sourceRef="peser_apport" targetRef="enregistrer_pesee" />
+    <bpmn:sequenceFlow id="f_pesee_analyser" sourceRef="enregistrer_pesee" targetRef="analyser_echantillon" />
+    <bpmn:sequenceFlow id="f_analyser_classer" sourceRef="analyser_echantillon" targetRef="classer_echantillon" />
+    <bpmn:sequenceFlow id="f_classer_enregistrer" sourceRef="classer_echantillon" targetRef="enregistrer_analyse" />
+    <bpmn:sequenceFlow id="f_enregistrer_classement" sourceRef="enregistrer_analyse" targetRef="gw_classement" />
+    <bpmn:sequenceFlow id="f_conforme" name="Conforme" sourceRef="gw_classement" targetRef="gw_apport_accepte">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${statutAnalyse == 'CONFORME'}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_declasse" name="Déclassé (lampante)" sourceRef="gw_classement" targetRef="gw_apport_accepte">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${statutAnalyse == 'DECLASSE'}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_refuse" name="Refusé" sourceRef="gw_classement" targetRef="refuser_apport">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${statutAnalyse == 'REFUSE'}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_refus_fin" sourceRef="refuser_apport" targetRef="fin_refus" />
+    <bpmn:sequenceFlow id="f_accepte_fork" sourceRef="gw_apport_accepte" targetRef="fork_apport_accepte" />
+    <bpmn:sequenceFlow id="f_fork_lot" sourceRef="fork_apport_accepte" targetRef="consulter_lot" />
+    <bpmn:sequenceFlow id="f_fork_montant" sourceRef="fork_apport_accepte" targetRef="calculer_montant" />
+    <bpmn:sequenceFlow id="f_consulter_affecter" sourceRef="consulter_lot" targetRef="affecter_lot" />
+    <bpmn:sequenceFlow id="f_affecter_signaler" sourceRef="affecter_lot" targetRef="signaler_lot" />
+    <bpmn:sequenceFlow id="f_signaler_fin" sourceRef="signaler_lot" targetRef="fin_lot" />
+    <bpmn:sequenceFlow id="f_montant_valider" sourceRef="calculer_montant" targetRef="valider_bon_achat" />
+    <bpmn:sequenceFlow id="f_valider_payer" sourceRef="valider_bon_achat" targetRef="payer_agriculteur" />
+    <bpmn:sequenceFlow id="f_payer_fin" sourceRef="payer_agriculteur" targetRef="fin_paye" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_p1_apports">
+    <bpmndi:BPMNPlane id="BPMNPlane_p1_apports" bpmnElement="Collaboration_p1_apports">
+      <bpmndi:BPMNShape id="Participant_p1_apports_di" bpmnElement="Participant_p1_apports" isHorizontal="true">
+        <dc:Bounds x="160" y="80" width="2778" height="740" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Approvisionnement_di" bpmnElement="Couloir_Approvisionnement" isHorizontal="true">
+        <dc:Bounds x="190" y="80" width="2748" height="250" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Qualite_di" bpmnElement="Couloir_Qualite" isHorizontal="true">
+        <dc:Bounds x="190" y="330" width="2748" height="190" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Production_di" bpmnElement="Couloir_Production" isHorizontal="true">
+        <dc:Bounds x="190" y="520" width="2748" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Couloir_Finance_di" bpmnElement="Couloir_Finance" isHorizontal="true">
+        <dc:Bounds x="190" y="670" width="2748" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="debut_arrivee_di" bpmnElement="debut_arrivee">
+        <dc:Bounds x="262" y="147" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="225" y="187" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="identifier_agriculteur_di" bpmnElement="identifier_agriculteur">
+        <dc:Bounds x="380" y="125" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_agriculteur_connu_di" bpmnElement="gw_agriculteur_connu" isMarkerVisible="true">
+        <dc:Bounds x="555" y="140" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="525" y="96" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_agriculteur_di" bpmnElement="enregistrer_agriculteur">
+        <dc:Bounds x="680" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="creer_fiche_agriculteur_di" bpmnElement="creer_fiche_agriculteur">
+        <dc:Bounds x="830" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_fiche_prete_di" bpmnElement="gw_fiche_prete" isMarkerVisible="true">
+        <dc:Bounds x="1005" y="140" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="peser_apport_di" bpmnElement="peser_apport">
+        <dc:Bounds x="1130" y="125" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_pesee_di" bpmnElement="enregistrer_pesee">
+        <dc:Bounds x="1280" y="125" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="analyser_echantillon_di" bpmnElement="analyser_echantillon">
+        <dc:Bounds x="1430" y="385" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="classer_echantillon_di" bpmnElement="classer_echantillon">
+        <dc:Bounds x="1580" y="385" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="enregistrer_analyse_di" bpmnElement="enregistrer_analyse">
+        <dc:Bounds x="1730" y="385" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_classement_di" bpmnElement="gw_classement" isMarkerVisible="true">
+        <dc:Bounds x="1905" y="400" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1875" y="454" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="refuser_apport_di" bpmnElement="refuser_apport">
+        <dc:Bounds x="1880" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fin_refus_di" bpmnElement="fin_refus">
+        <dc:Bounds x="2062" y="252" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2025" y="292" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_apport_accepte_di" bpmnElement="gw_apport_accepte" isMarkerVisible="true">
+        <dc:Bounds x="2055" y="400" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_apport_accepte_di" bpmnElement="fork_apport_accepte">
+        <dc:Bounds x="2205" y="400" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="consulter_lot_di" bpmnElement="consulter_lot">
+        <dc:Bounds x="2330" y="555" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="affecter_lot_di" bpmnElement="affecter_lot">
+        <dc:Bounds x="2480" y="555" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="signaler_lot_di" bpmnElement="signaler_lot">
+        <dc:Bounds x="2662" y="577" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2625" y="617" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fin_lot_di" bpmnElement="fin_lot">
+        <dc:Bounds x="2812" y="577" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2775" y="617" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="calculer_montant_di" bpmnElement="calculer_montant">
+        <dc:Bounds x="2330" y="125" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="valider_bon_achat_di" bpmnElement="valider_bon_achat">
+        <dc:Bounds x="2480" y="705" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="payer_agriculteur_di" bpmnElement="payer_agriculteur">
+        <dc:Bounds x="2630" y="705" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fin_paye_di" bpmnElement="fin_paye">
+        <dc:Bounds x="2812" y="727" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2775" y="767" width="110" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_debut_identifier_di" bpmnElement="f_debut_identifier">
+        <di:waypoint x="298" y="165" />
+        <di:waypoint x="380" y="165" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_identifier_connu_di" bpmnElement="f_identifier_connu">
+        <di:waypoint x="480" y="165" />
+        <di:waypoint x="555" y="165" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_connu_oui_di" bpmnElement="f_connu_oui">
+        <di:waypoint x="605" y="165" />
+        <di:waypoint x="1005" y="165" />
+        <bpmndi:BPMNLabel><dc:Bounds x="609" y="143" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_connu_non_di" bpmnElement="f_connu_non">
+        <di:waypoint x="580" y="190" />
+        <di:waypoint x="580" y="270" />
+        <di:waypoint x="680" y="270" />
+        <bpmndi:BPMNLabel><dc:Bounds x="586" y="220" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_enregistrer_creer_di" bpmnElement="f_enregistrer_creer">
+        <di:waypoint x="780" y="270" />
+        <di:waypoint x="830" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_creer_fiche_di" bpmnElement="f_creer_fiche">
+        <di:waypoint x="930" y="270" />
+        <di:waypoint x="1030" y="270" />
+        <di:waypoint x="1030" y="190" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_fiche_peser_di" bpmnElement="f_fiche_peser">
+        <di:waypoint x="1055" y="165" />
+        <di:waypoint x="1130" y="165" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_peser_enregistrer_di" bpmnElement="f_peser_enregistrer">
+        <di:waypoint x="1230" y="165" />
+        <di:waypoint x="1280" y="165" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_pesee_analyser_di" bpmnElement="f_pesee_analyser">
+        <di:waypoint x="1380" y="165" />
+        <di:waypoint x="1405" y="165" />
+        <di:waypoint x="1405" y="425" />
+        <di:waypoint x="1430" y="425" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_analyser_classer_di" bpmnElement="f_analyser_classer">
+        <di:waypoint x="1530" y="425" />
+        <di:waypoint x="1580" y="425" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_classer_enregistrer_di" bpmnElement="f_classer_enregistrer">
+        <di:waypoint x="1680" y="425" />
+        <di:waypoint x="1730" y="425" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_enregistrer_classement_di" bpmnElement="f_enregistrer_classement">
+        <di:waypoint x="1830" y="425" />
+        <di:waypoint x="1905" y="425" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_conforme_di" bpmnElement="f_conforme">
+        <di:waypoint x="1955" y="425" />
+        <di:waypoint x="2055" y="425" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1959" y="403" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_declasse_di" bpmnElement="f_declasse">
+        <di:waypoint x="1930" y="450" />
+        <di:waypoint x="1930" y="503" />
+        <di:waypoint x="2080" y="503" />
+        <di:waypoint x="2080" y="450" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1960" y="505" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_refuse_di" bpmnElement="f_refuse">
+        <di:waypoint x="1930" y="400" />
+        <di:waypoint x="1930" y="310" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1936" y="345" width="120" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_refus_fin_di" bpmnElement="f_refus_fin">
+        <di:waypoint x="1980" y="270" />
+        <di:waypoint x="2062" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_accepte_fork_di" bpmnElement="f_accepte_fork">
+        <di:waypoint x="2105" y="425" />
+        <di:waypoint x="2205" y="425" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_fork_lot_di" bpmnElement="f_fork_lot">
+        <di:waypoint x="2230" y="450" />
+        <di:waypoint x="2230" y="595" />
+        <di:waypoint x="2330" y="595" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_fork_montant_di" bpmnElement="f_fork_montant">
+        <di:waypoint x="2230" y="400" />
+        <di:waypoint x="2230" y="165" />
+        <di:waypoint x="2330" y="165" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_consulter_affecter_di" bpmnElement="f_consulter_affecter">
+        <di:waypoint x="2430" y="595" />
+        <di:waypoint x="2480" y="595" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_affecter_signaler_di" bpmnElement="f_affecter_signaler">
+        <di:waypoint x="2580" y="595" />
+        <di:waypoint x="2662" y="595" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_signaler_fin_di" bpmnElement="f_signaler_fin">
+        <di:waypoint x="2698" y="595" />
+        <di:waypoint x="2812" y="595" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_montant_valider_di" bpmnElement="f_montant_valider">
+        <di:waypoint x="2430" y="165" />
+        <di:waypoint x="2455" y="165" />
+        <di:waypoint x="2455" y="745" />
+        <di:waypoint x="2480" y="745" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_valider_payer_di" bpmnElement="f_valider_payer">
+        <di:waypoint x="2580" y="745" />
+        <di:waypoint x="2630" y="745" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_payer_fin_di" bpmnElement="f_payer_fin">
+        <di:waypoint x="2730" y="745" />
+        <di:waypoint x="2812" y="745" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

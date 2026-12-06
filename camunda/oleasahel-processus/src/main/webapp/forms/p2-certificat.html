@@ -1,0 +1,27 @@
+<!-- P2, « Signer le certificat d'analyse » (Qualité & Laboratoire) -->
+<form role="form" name="certificat">
+  <p class="text-muted">Certificat proposé par l'ESB amont : acidité maximale des apports du lot comparée à la limite de sa catégorie.
+    Signer, ou refuser : le lot est alors libéré et un autre lot est réservé.</p>
+  <div class="form-group">
+    <label class="control-label">Lot réservé</label>
+    <input class="form-control" cam-variable-name="lotId" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Apports, acidité maximale et limite (%)</label>
+    <input class="form-control" cam-variable-name="nombreApports" readonly>
+    <input class="form-control" cam-variable-name="aciditeMax" readonly>
+    <input class="form-control" cam-variable-name="aciditeLimite" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Avis de l'ESB amont</label>
+    <input class="form-control" cam-variable-name="motifCertificat" readonly>
+  </div>
+  <div class="form-group">
+    <label for="certificatValide" class="control-label">Décision du responsable qualité</label>
+    <select id="certificatValide" class="form-control" cam-variable-name="certificatValide" cam-variable-type="Boolean" required>
+      <option value="">Choisir</option>
+      <option value="true">Signer le certificat : le lot est conforme</option>
+      <option value="false">Refuser : libérer ce lot et en réserver un autre</option>
+    </select>
+  </div>
+</form>

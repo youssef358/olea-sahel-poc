@@ -22,3 +22,8 @@ PROMPT-TP3.md
 # Sorties temporaires des scripts
 mesures/*.tmp
 rapport/*.tmp
+
+# Vidages mémoire de la JVM (Mule en manque de mémoire)
+*.hprof
+# Base H2 créée par un lancement local de Camunda
+camunda-h2-dbs/

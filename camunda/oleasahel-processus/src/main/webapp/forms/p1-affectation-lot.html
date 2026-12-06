@@ -1,0 +1,18 @@
+<!-- P1, « Affecter l'apport à un lot » (Production) : le chef de production confirme le lot et la cuve -->
+<form role="form" name="affectationLot">
+  <p class="text-muted">L'ESB amont a affecté l'apport au lot en stock de sa catégorie.
+    Confirmer le lot et indiquer la cuve de stockage.</p>
+  <div class="form-group">
+    <label class="control-label">Lot et catégorie</label>
+    <input class="form-control" cam-variable-name="lotId" readonly>
+    <input class="form-control" cam-variable-name="lotCategorie" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Volume du lot (litres)</label>
+    <input class="form-control" cam-variable-name="lotVolumeL" readonly>
+  </div>
+  <div class="form-group">
+    <label for="cuve" class="control-label">Cuve de stockage</label>
+    <input id="cuve" class="form-control" cam-variable-name="cuve" cam-variable-type="String" required placeholder="Cuve inox n° 3">
+  </div>
+</form>

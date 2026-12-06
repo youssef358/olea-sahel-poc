@@ -1,0 +1,17 @@
+<!-- P1, « Refuser l'apport et informer l'agriculteur » (Approvisionnement) -->
+<form role="form" name="refus">
+  <p class="text-muted">L'apport est refusé par la table de décision. Remettre l'avis de refus à l'agriculteur avec le motif.</p>
+  <div class="form-group">
+    <label class="control-label">Apport et agriculteur</label>
+    <input class="form-control" cam-variable-name="apportId" readonly>
+    <input class="form-control" cam-variable-name="agriculteurNom" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Motif (table DMN)</label>
+    <input class="form-control" cam-variable-name="motifAnalyse" readonly>
+  </div>
+  <div class="checkbox">
+    <label><input type="checkbox" cam-variable-name="agriculteurInforme" cam-variable-type="Boolean" required>
+      L'agriculteur a reçu l'avis de refus</label>
+  </div>
+</form>

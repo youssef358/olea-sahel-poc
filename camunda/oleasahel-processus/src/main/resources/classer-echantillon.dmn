@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Règle métier « Classer l'échantillon » (processus P1, tâche de règle métier).
+  Jusqu'ici, le technicien de laboratoire classait l'apport de tête, avec des seuils qui variaient d'une
+  personne à l'autre. La table rend la règle visible, testable et modifiable par le responsable qualité
+  sans toucher au processus ni aux ESB.
+  Entrées : acidité libre mesurée (% d'acide oléique) et présence de défauts visibles.
+  Sorties : statut (CONFORME, DECLASSE ou REFUSE, le vocabulaire du type ResultatAnalyse) et motif.
+  Politique UNIQUE : pour une entrée donnée, une seule règle s'applique (pas de chevauchement).
+-->
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:camunda="http://camunda.org/schema/1.0/dmn"
+             id="Definitions_ClasserEchantillon"
+             name="Classer l'échantillon"
+             namespace="http://oleasahel.tn/dmn">
+
+  <decision id="classer-echantillon" name="Classer l'échantillon" camunda:historyTimeToLive="180">
+    <decisionTable id="Table_ClasserEchantillon" hitPolicy="UNIQUE">
+      <input id="Entree_Acidite" label="Acidité libre (%)" camunda:inputVariable="acidite">
+        <inputExpression id="Expression_Acidite" typeRef="double">
+          <text>acidite</text>
+        </inputExpression>
+      </input>
+      <input id="Entree_Defauts" label="Défauts visibles" camunda:inputVariable="defautsVisibles">
+        <inputExpression id="Expression_Defauts" typeRef="boolean">
+          <text>defautsVisibles</text>
+        </inputExpression>
+      </input>
+      <output id="Sortie_Statut" label="Statut de l'apport" name="statut" typeRef="string">
+        <outputValues id="Valeurs_Statut">
+          <text>"CONFORME","DECLASSE","REFUSE"</text>
+        </outputValues>
+      </output>
+      <output id="Sortie_Motif" label="Motif" name="motif" typeRef="string"/>
+
+      <rule id="Regle_1_AciditeTropElevee">
+        <description>Au-delà de 3,3 % l'huile ne peut pas être raffinée à un coût acceptable : l'apport est refusé.</description>
+        <inputEntry id="R1_Acidite"><text>&gt; 3.3</text></inputEntry>
+        <inputEntry id="R1_Defauts"><text></text></inputEntry>
+        <outputEntry id="R1_Statut"><text>"REFUSE"</text></outputEntry>
+        <outputEntry id="R1_Motif"><text>"Acidité supérieure à 3,3 % : olives impropres à la trituration"</text></outputEntry>
+      </rule>
+      <rule id="Regle_2_DefautsEtAcidite">
+        <description>Olives abîmées et acidité déjà hors extra vierge : l'apport est refusé.</description>
+        <inputEntry id="R2_Acidite"><text>]0.8..3.3]</text></inputEntry>
+        <inputEntry id="R2_Defauts"><text>true</text></inputEntry>
+        <outputEntry id="R2_Statut"><text>"REFUSE"</text></outputEntry>
+        <outputEntry id="R2_Motif"><text>"Défauts visibles et acidité supérieure à 0,8 %"</text></outputEntry>
+      </rule>
+      <rule id="Regle_3_AciditeLampante">
+        <description>Acidité au-dessus de la limite extra vierge : l'apport rejoint un lot lampante, payé à prix réduit.</description>
+        <inputEntry id="R3_Acidite"><text>]0.8..3.3]</text></inputEntry>
+        <inputEntry id="R3_Defauts"><text>false</text></inputEntry>
+        <outputEntry id="R3_Statut"><text>"DECLASSE"</text></outputEntry>
+        <outputEntry id="R3_Motif"><text>"Acidité entre 0,8 % et 3,3 % : huile lampante, prix réduit"</text></outputEntry>
+      </rule>
+      <rule id="Regle_4_DefautsVisibles">
+        <description>Acidité correcte mais olives abîmées : l'apport est déclassé en lampante.</description>
+        <inputEntry id="R4_Acidite"><text>&lt;= 0.8</text></inputEntry>
+        <inputEntry id="R4_Defauts"><text>true</text></inputEntry>
+        <outputEntry id="R4_Statut"><text>"DECLASSE"</text></outputEntry>
+        <outputEntry id="R4_Motif"><text>"Défauts visibles (olives abîmées) : huile lampante, prix réduit"</text></outputEntry>
+      </rule>
+      <rule id="Regle_5_ExtraVierge">
+        <description>Acidité d'au plus 0,8 % et aucun défaut : extra vierge (bio si l'agriculteur est certifié).</description>
+        <inputEntry id="R5_Acidite"><text>&lt;= 0.8</text></inputEntry>
+        <inputEntry id="R5_Defauts"><text>false</text></inputEntry>
+        <outputEntry id="R5_Statut"><text>"CONFORME"</text></outputEntry>
+        <outputEntry id="R5_Motif"><text>"Acidité d'au plus 0,8 % sans défaut : extra vierge"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_ClasserEchantillon">
+      <dmndi:DMNShape id="DMNShape_ClasserEchantillon" dmnElementRef="classer-echantillon">
+        <dc:Bounds height="80" width="180" x="160" y="100"/>
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

@@ -1,0 +1,15 @@
+<!-- P2, « Accomplir les formalités douanières » (Logistique, déclarant en douane) -->
+<form role="form" name="douane">
+  <p class="text-muted">Déposer la déclaration d'exportation sur le portail de la douane, puis reporter ici son numéro.
+    La commande passe alors au statut EXPEDIEE.</p>
+  <div class="form-group">
+    <label class="control-label">Expédition et commande</label>
+    <input class="form-control" cam-variable-name="expeditionId" readonly>
+    <input class="form-control" cam-variable-name="commandeId" readonly>
+  </div>
+  <div class="form-group">
+    <label for="numeroDeclaration" class="control-label">Numéro de la déclaration d'exportation</label>
+    <input id="numeroDeclaration" class="form-control" cam-variable-name="numeroDeclaration" cam-variable-type="String"
+           required minlength="4" placeholder="EX1-2026-004512">
+  </div>
+</form>

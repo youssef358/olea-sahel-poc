@@ -1,0 +1,61 @@
+Démonstration lue : celle commencée le 2026-12-06 21:41:52
+
+==== 1. Durée des instances terminées (part système, tâches humaines faites aussitôt) ====
+  p1-apports
+    APPORT-SALAH                  4.1 s
+    APPORT-KARRAY                 3.3 s
+    APPORT-TRABELSI               2.3 s
+    APPORT-JEMLI                  3.2 s
+  p2-commande
+    COMMANDE-NORDISK-500          6.9 s
+    COMMANDE-GOLDEN-1000          8.9 s
+    COMMANDE-NORTHERN-400        85.3 s
+  (COMMANDE-NORTHERN-400 attend volontairement le minuteur de relance, 1 min dans la démo ;
+   APPORT-INCIDENT comprend l'arrêt de l'ESB amont et la pause du scénario 7)
+
+==== 2. Tâches de service et règles DMN (appel Camunda -> Kong -> ESB, script compris) ====
+  Calculer le montant dû (bon d'achat)                  3 fois, moyenne     66 ms, max     80 ms
+  Classer l'échantillon                                 4 fois, moyenne      6 ms, max      7 ms
+  Consulter le lot d'affectation                         3 fois, moyenne     35 ms, max     39 ms
+  Créer la fiche agriculteur                            1 fois, moyenne     96 ms, max     96 ms
+  Délivrer le certificat d'analyse du lot               4 fois, moyenne     77 ms, max    116 ms
+  Enregistrer et confirmer la commande                   3 fois, moyenne     56 ms, max     72 ms
+  Enregistrer l'encaissement (export Sage)               3 fois, moyenne     68 ms, max     75 ms
+  Enregistrer la déclaration d'exportation              3 fois, moyenne     59 ms, max     78 ms
+  Enregistrer la pesée (format PesagePro)               4 fois, moyenne     52 ms, max     71 ms
+  Enregistrer le résultat d'analyse                     4 fois, moyenne     60 ms, max     86 ms
+  Identifier l'agriculteur                               4 fois, moyenne     57 ms, max     70 ms
+  Libérer le lot et l'exclure                           1 fois, moyenne     45 ms, max     45 ms
+  Lot disponible signalé                                3 fois, moyenne      5 ms, max      8 ms
+  Payer l'agriculteur (virement, export Sage)            3 fois, moyenne     56 ms, max     60 ms
+  Réserver un lot d'huile disponible                    6 fois, moyenne     97 ms, max    164 ms
+  Émettre la facture (export Sage)                      3 fois, moyenne     76 ms, max     90 ms
+  Établir la liste de colisage                          3 fois, moyenne     67 ms, max     75 ms
+  APPORT-SALAH : 5 tâches humaines (4207 ms en tout, faites par le script), 8 étapes automatiques (497 ms en tout)
+  (P1 a deux branches parallèles : les durées des tâches se chevauchent et ne s'additionnent pas.)
+
+==== 3. Historique d'un lot : appel de traçabilité à travers Kong (objectif étape 2 : moins d'1 heure) ====
+  facture FAC-742B0B, commande CMD-E976C2, lot LOT-2026-001 : 3 apports de 3 agriculteurs (Mohamed Ben Salah, Salma Jemli, Salah Mabrouk)
+  GET /aval/factures/FAC-742B0B/tracabilite : 20 mesures, min 29.8 ms, médiane 31.7 ms, moyenne 31.9 ms, max 34.0 ms
+
+==== 4. Surcoût de la passerelle Kong (même lecture : GET /lots de l'ESB amont) ====
+  direct  http://127.0.0.1:8091/api/lots       20 mesures, min 9.6 ms, médiane 10.6 ms, moyenne 10.8 ms, max 17.0 ms
+  Kong    http://127.0.0.1:8000/api/amont/lots 20 mesures, min 13.3 ms, médiane 14.3 ms, moyenne 14.8 ms, max 22.9 ms
+  surcoût médian de Kong : 3.7 ms par appel (clé, ACL, journal compris)
+  journal de Kong : 76 appels, latence propre à Kong 0.6 ms en moyenne
+
+==== 5. Fiabilité : incident du scénario 7 (ESB amont arrêté) ====
+  essais avant incident : 30.166 s (3 essais espacés de 10 s, R3/PT10S)
+  incident ouvert de 21:40:39 à 21:41:04 : 24.708 s (arrêt de l’ESB, pause du scénario, relance)
+  activité en échec : identifier_agriculteur, résolu : true
+  reprise après le nouvel essai : 10383 ms jusqu’à la fin de la tâche en échec (le job executor reprend le job à sa prochaine échéance)
+  état final de l'instance : COMPLETED (aucun apport perdu)
+  appels refusés par Kong pendant la panne (journal) : 29 réponses 502
+
+==== 6. Comparaison avec les objectifs de l'étape 2 ====
+  Indicateur                     Avant        Objectif     Mesuré (part système)
+  Historique d'un lot            2 à 3 jours < 1 heure    32 ms (médiane)
+  Paiement d'un agriculteur      21 jours     7 jours      4.1 s de traitement (APPORT-SALAH)
+  Commande export                12 jours     5 jours      6.9 s de traitement (COMMANDE-NORDISK-500)
+  Double saisie                  fréquente   zéro        chaque donnée saisie une fois (formulaire ou ESB), relue ensuite
+  Les délais restants des objectifs viennent des tâches humaines et physiques, hors système.

@@ -51,3 +51,28 @@ fun facture(row) = do {
     { id: r.id, commandeId: r.commande_id, montant: r.montant, devise: r.devise,
       dateFacture: ts(r.date_facture) }
 }
+
+// Étape 3 : bon d'achat (amont), expédition et paiement (aval)
+fun bonAchat(row) = do {
+    var r = norm(row)
+    ---
+    { id: r.id, apportId: r.apport_id, agriculteurId: r.agriculteur_id, categorie: r.categorie,
+      poidsKg: r.poids_kg, prixKg: r.prix_kg, montant: r.montant, devise: r.devise, dateBon: ts(r.date_bon) }
+}
+
+fun expedition(row) = do {
+    var r = norm(row)
+    ---
+    { id: r.id, commandeId: r.commande_id, clientId: r.client_id, lotId: r.lot_id, categorie: r.categorie,
+      quantiteL: r.quantite_l, conditionnement: r.conditionnement, nombreColis: r.nombre_colis,
+      poidsBrutKg: r.poids_brut_kg, statut: r.statut, numeroDeclaration: r.numero_declaration,
+      dateExpedition: ts(r.date_expedition), dateDeclaration: ts(r.date_declaration) }
+}
+
+fun paiement(row) = do {
+    var r = norm(row)
+    ---
+    { id: r.id, "type": r.type_paiement, reference: r.reference, tiersId: r.tiers_id, montant: r.montant,
+      devise: r.devise, libelle: r.libelle, referenceBancaire: r.reference_bancaire,
+      datePaiement: ts(r.date_paiement), fichierSage: r.fichier_sage }
+}

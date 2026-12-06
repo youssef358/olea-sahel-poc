@@ -1,0 +1,19 @@
+<!-- P1, « Peser l'apport » (Approvisionnement) : simule le pont-bascule PesagePro -->
+<form role="form" name="pesee">
+  <p class="text-muted">Reporter le bon de pesée du pont-bascule. L'ESB amont traduit le format PesagePro en apport.</p>
+  <div class="form-group">
+    <label class="control-label">Agriculteur</label>
+    <input class="form-control" cam-variable-name="agriculteurId" readonly>
+    <input class="form-control" cam-variable-name="agriculteurNom" readonly>
+  </div>
+  <div class="form-group">
+    <label for="numeroBonPesee" class="control-label">Numéro du bon de pesée</label>
+    <input id="numeroBonPesee" class="form-control" cam-variable-name="numeroBonPesee" cam-variable-type="String"
+           required placeholder="L-1204">
+  </div>
+  <div class="form-group">
+    <label for="poidsNetKg" class="control-label">Poids net d'olives (kg)</label>
+    <input id="poidsNetKg" type="number" min="1" step="1" class="form-control"
+           cam-variable-name="poidsNetKg" cam-variable-type="Double" required>
+  </div>
+</form>

@@ -1,0 +1,91 @@
+# Passerelle API Kong d'Oléa Sahel (étape 3), mode sans base de données (DB-less).
+# Toute la configuration est ici : Kong la relit à chaque démarrage du conteneur.
+#
+# ATTENTION : les clés ci-dessous sont des CLÉS DE TEST pour la démo locale.
+# En exploitation, elles viendraient d'un coffre de secrets, jamais d'un fichier versionné.
+_format_version: "3.0"
+_transform: true
+
+services:
+  # Domaine amont : agriculteurs, apports, lots (ESB Mule esb-amont, port 8091)
+  - name: esb-amont
+    url: http://host.docker.internal:8091/api
+    connect_timeout: 5000
+    read_timeout: 30000
+    write_timeout: 30000
+    routes:
+      - name: route-amont
+        paths: [/api/amont]
+        strip_path: true
+    plugins:
+      - name: key-auth
+        config:
+          key_names: [apikey]
+          hide_credentials: true
+      # Seuls les systèmes internes (Camunda) voient le domaine amont
+      - name: acl
+        config:
+          allow: [interne]
+          hide_groups_header: true
+
+  # Domaine aval : clients, commandes, factures, expéditions, paiements (ESB Mule esb-aval, port 8092)
+  - name: esb-aval
+    url: http://host.docker.internal:8092/api
+    connect_timeout: 5000
+    read_timeout: 30000
+    write_timeout: 30000
+    routes:
+      - name: route-aval
+        paths: [/api/aval]
+        strip_path: true
+        plugins:
+          # Limite de débit pour les importateurs : appliquée à ce consommateur sur cette route
+          - name: rate-limiting
+            consumer: importateur-nordique
+            config:
+              minute: 10
+              policy: local
+              limit_by: consumer
+    plugins:
+      - name: key-auth
+        config:
+          key_names: [apikey]
+          hide_credentials: true
+      - name: acl
+        config:
+          allow: [interne, importateurs, formulaires]
+          hide_groups_header: true
+      # Les formulaires de Tasklist (http://localhost:8080) lisent la liste des clients
+      - name: cors
+        config:
+          origins: [http://localhost:8080]
+          methods: [GET, OPTIONS]
+          headers: [apikey, Accept, Content-Type]
+          max_age: 600
+
+consumers:
+  # Moteur Camunda : toutes les tâches de service de P1 et P2
+  - username: camunda
+    keyauth_credentials:
+      - key: test-camunda-QXb9NlG0Ez   # CLÉ DE TEST
+    acls:
+      - group: interne
+  # Importateurs (exemple : l'importateur d'Europe du Nord), lecture de leurs commandes et factures
+  - username: importateur-nordique
+    keyauth_credentials:
+      - key: test-importateur-5WJlaowS1d   # CLÉ DE TEST
+    acls:
+      - group: importateurs
+  # Formulaires embarqués de Tasklist (navigateur), lecture seule de la liste des clients
+  - username: formulaires-tasklist
+    keyauth_credentials:
+      - key: test-tasklist-WGeUqlpzW0   # CLÉ DE TEST
+    acls:
+      - group: formulaires
+
+plugins:
+  # Journal des appels sur la sortie standard : « docker logs » sert de preuve d'audit ISO 22000
+  - name: file-log
+    config:
+      path: /dev/stdout
+      reopen: false

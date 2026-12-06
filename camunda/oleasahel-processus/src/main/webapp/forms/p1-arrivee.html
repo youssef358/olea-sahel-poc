@@ -1,0 +1,10 @@
+<!-- P1, événement de début « Un agriculteur arrive au moulin » : l'agent de réception saisit la CIN -->
+<form role="form" name="arrivee">
+  <p class="text-muted">Saisir le numéro de la carte d'identité nationale de l'agriculteur.
+    Le référentiel unique des agriculteurs (ESB amont) est consulté à travers Kong.</p>
+  <div class="form-group">
+    <label for="cin" class="control-label">Numéro de CIN</label>
+    <input id="cin" class="form-control" cam-variable-name="cin" cam-variable-type="String"
+           required pattern="[0-9]{8}" maxlength="8" placeholder="8 chiffres, par exemple 04512345">
+  </div>
+</form>

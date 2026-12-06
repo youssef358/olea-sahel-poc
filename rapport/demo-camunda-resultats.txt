@@ -1,0 +1,109 @@
+
+==== Vérification de l'environnement ====
+  Camunda, WAR, utilisateurs et Kong : prêts
+  Remise à neuf des deux ESB (redéploiement dans /c/Users/youss/tools/mule-4.13.2)
+
+==== Scénario 7 - Fiabilité : ESB amont arrêté, incident dans Cockpit, relance ====
+  ESB amont arrêté (retrait de esb-amont-anchor.txt)
+  agent.reception démarre P1 (CIN 04512345), instance 3a6cf628-f1b5-11f1-8056-00ff1d3253fb : Kong répond 502, Camunda réessaie 3 fois (R3/PT10S)
+  incident après 31 s : Unable to evaluate script:org.graalvm.polyglot.PolyglotException: Error: GET /amont/agriculteurs?cin : HTTP 502 { "message":"An invalid response was 
+  visible dans Cockpit : http://localhost:8080/camunda/app/cockpit/default/#/process-instance/3a6cf628-f1b5-11f1-8056-00ff1d3253fb
+  ESB amont relancé (ses données de test repartent à neuf)
+  nouvel essai demandé pour le job 3a6d4452-f1b5-11f1-8056-00ff1d3253fb
+  agent.reception : « Peser l'apport »
+  OK   incident résolu : 
+  technicien.labo : « Prélever et analyser un échantillon »
+  chef.production : « Affecter l'apport à un lot »
+  comptable.fournisseurs : « Valider le bon d'achat »
+  OK   apport repris sans perte (fins atteintes) : fin_lot + fin_paye
+
+==== Remise à neuf de l'ESB amont avant les six scénarios ====
+  ESB amont et aval à neuf, appelés à travers Kong
+
+==== Scénario 1 - P1 : Salah, nouvel agriculteur bio, apport conforme ====
+  agent.reception démarre P1 (CIN 07345612), instance 77e27429-f1b5-11f1-8056-00ff1d3253fb
+  agent.reception : « Enregistrer le nouvel agriculteur »
+  agent.reception : « Peser l'apport »
+  technicien.labo : « Prélever et analyser un échantillon »
+  chef.production : « Affecter l'apport à un lot »
+  comptable.fournisseurs : « Valider le bon d'achat »
+  OK   table DMN : CONFORME
+  OK   fins atteintes : fin_lot + fin_paye
+  OK   fiche créée dans le référentiel (ESB amont) : Salah Mabrouk
+  OK   apport APP-CF31D0 affecté au lot bio : CONFORME LOT-2026-001
+  OK   montant dû (2000 kg x 2,400 TND) : 4800
+  OK   virement enregistré (ESB aval) : VIREMENT_AGRICULTEUR AGR-B59DF5 4800
+  export Sage : paiement-PAI-E1C993.csv
+
+==== Scénario 2 - P1 : agriculteur connu, apport déclassé (huile lampante) ====
+  agent.reception démarre P1 (CIN 05123456, Hedi Karray), instance 7be97d17-f1b5-11f1-8056-00ff1d3253fb
+  agent.reception : « Peser l'apport »
+  technicien.labo : « Prélever et analyser un échantillon »
+  chef.production : « Affecter l'apport à un lot »
+  comptable.fournisseurs : « Valider le bon d'achat »
+  OK   table DMN : DECLASSE
+  OK   agriculteur reconnu, pas de nouvelle fiche : AGR-003
+  OK   catégorie du lot : LAMPANTE
+  OK   montant dû (1800 kg x 0,950 TND) : 1710
+
+==== Scénario 3 - P1 : apport refusé, agriculteur notifié ====
+  agent.reception démarre P1 (CIN 04598761, Fatma Trabelsi), instance 7ea7b33d-f1b5-11f1-8056-00ff1d3253fb
+  agent.reception : « Peser l'apport »
+  technicien.labo : « Prélever et analyser un échantillon »
+  agent.reception : « Refuser l'apport et informer l'agriculteur »
+  OK   table DMN : REFUSE
+  motif : Défauts visibles et acidité supérieure à 0,8 %
+  OK   fin atteinte : fin_refus
+  OK   apport refusé, sans lot (ESB amont) : REFUSE null
+
+==== Scénario 4 - P2 : l'importateur d'Europe du Nord commande 500 L de bio ====
+  charge.export démarre P2 (CLI-004, 500 L bio), instance 80e2d584-f1b5-11f1-8056-00ff1d3253fb
+  resp.qualite : « Signer le certificat d'analyse »
+  OK   lot réservé : LOT-2026-001
+  agent.logistique : « Conditionner et préparer l'expédition »
+  declarant.douane : « Accomplir les formalités douanières »
+  comptable.clients : « Encaisser le paiement »
+  OK   commande payée (ESB aval) : PAYEE LOT-2026-001
+  OK   liste de colisage avec le lot : DEDOUANEE LOT-2026-001
+  OK   facture (500 L x 12,00 EUR) : 6000
+  OK   Salah parmi les agriculteurs du lot (traçabilité de la facture) : true
+  agriculteurs du lot : Mohamed Ben Salah, Salma Jemli, Salah Mabrouk
+
+==== Scénario 5 - P2 : certificat non conforme, le lot est libéré et un autre est réservé ====
+  charge.export démarre P2 (CLI-003, 1000 L extra vierge), instance 8608bcd9-f1b5-11f1-8056-00ff1d3253fb
+  OK   premier lot proposé : LOT-2026-003
+  certificat : Acidité maximale 0,95 % au-dessus de la limite de 0,8 % (EXTRA_VIERGE)
+  resp.qualite : « Signer le certificat d'analyse »
+  OK   lot exclu : LOT-2026-003
+  OK   nouveau lot proposé : LOT-2026-002
+  OK   lot refusé rendu au stock (ESB amont) : EN_STOCK
+  certificat : Acidité maximale 0,6 % dans la limite de 0,8 % (EXTRA_VIERGE)
+  resp.qualite : « Signer le certificat d'analyse »
+  agent.logistique : « Conditionner et préparer l'expédition »
+  declarant.douane : « Accomplir les formalités douanières »
+  comptable.clients : « Encaisser le paiement »
+  OK   commande payée sur le second lot : PAYEE LOT-2026-002
+
+==== Scénario 6 - P2 : pas de lot, minuteur de relance, puis lot signalé par P1 ====
+  charge.export démarre P2 (CLI-002, 400 L bio), instance 8bc453a2-f1b5-11f1-8056-00ff1d3253fb
+  chef.production : « Planifier une production et informer le client du délai »
+  OK   commande en attente de production (ESB aval) : EN_ATTENTE_PRODUCTION
+  attente du minuteur de relance (PT1M)...
+  chef.production : « Planifier une production et informer le client du délai »
+  minuteur déclenché, réservation relancée sans succès après 76 s
+  agent.reception démarre P1 (CIN 05234567, Salma Jemli, bio), instance ba14b654-f1b5-11f1-8056-00ff1d3253fb
+  agent.reception : « Peser l'apport »
+  technicien.labo : « Prélever et analyser un échantillon »
+  chef.production : « Affecter l'apport à un lot »
+  comptable.fournisseurs : « Valider le bon d'achat »
+  OK   commandes réveillées par le message LotDisponible : 1
+  resp.qualite : « Signer le certificat d'analyse »
+  OK   lot réservé : le nouveau lot de P1 : LOT-2026-EEE6
+  agent.logistique : « Conditionner et préparer l'expédition »
+  declarant.douane : « Accomplir les formalités douanières »
+  comptable.clients : « Encaisser le paiement »
+  OK   commande payée sur le nouveau lot : PAYEE LOT-2026-EEE6
+
+==== Démonstration terminée ====
+  Cockpit : http://localhost:8080/camunda/app/cockpit/   Tasklist : http://localhost:8080/camunda/app/tasklist/
+  Journal des appels de Kong : docker logs oleasahel-kong

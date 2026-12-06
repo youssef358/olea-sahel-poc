@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- ESB aval : clients, commandes, factures -->
+<!-- ESB aval : clients, commandes, factures ; étape 3 : expéditions (L9) et paiements (L10) -->
 <mule xmlns="http://www.mulesoft.org/schema/mule/core"
       xmlns:http="http://www.mulesoft.org/schema/mule/http"
       xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
@@ -161,7 +161,7 @@ newId("CLI")]]></ee:set-variable></ee:variables>
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Client introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Client introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -174,6 +174,8 @@ client(payload[0])]]></ee:set-payload></ee:message></ee:transform>
     <!-- Commandes -->
     <flow name="post:\commandes:application\json:aval-config">
         <set-variable variableName="cmd" value="#[output application/java --- payload]"/>
+        <!-- Étape 3, L9 : ?reserver=false enregistre la commande sans réserver ; Camunda (P2) réserve ensuite -->
+        <set-variable variableName="reserver" value="#[(attributes.queryParams.reserver default 'true') as String != 'false']"/>
         <set-variable variableName="id" value="#[output application/java --- payload.clientId]"/>
         <flow-ref name="lire-client"/>
         <ee:transform>
@@ -183,12 +185,40 @@ output application/java
 ---
 newId("CMD")]]></ee:set-variable></ee:variables>
         </ee:transform>
+        <set-variable variableName="lotsExclus" value="#[[]]"/>
+        <choice doc:name="Réserver tout de suite ?">
+            <when expression="#[vars.reserver]">
+                <flow-ref name="chercher-et-reserver-un-lot"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="statut" value="ENREGISTREE"/>
+                <set-variable variableName="lotId" value="#[null]"/>
+                <logger level="INFO" message="#[output application/java --- 'Commande ' ++ vars.commandeId ++ ' enregistrée sans réservation']"/>
+            </otherwise>
+        </choice>
+
+        <db:insert config-ref="aval-db">
+            <db:sql>INSERT INTO commande (id, client_id, categorie, quantite_l, lot_id, statut, date_commande) VALUES (:id, :clientId, :categorie, :quantiteL, :lotId, :statut, CURRENT_TIMESTAMP)</db:sql>
+            <db:input-parameters>#[{id: vars.commandeId, clientId: vars.cmd.clientId, categorie: vars.cmd.categorie, quantiteL: vars.cmd.quantiteL, lotId: vars.lotId, statut: vars.statut}]</db:input-parameters>
+        </db:insert>
+        <set-variable variableName="id" value="#[vars.commandeId]"/>
+        <flow-ref name="lire-commande"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </flow>
+
+    <!-- ===================================================================
+         Étape 3, L9 : recherche et réservation d'un lot à l'amont
+         (code de l'étape 2 sorti du flux POST /commandes ; ajoute l'exclusion des lots refusés)
+         Entrées : vars.cmd (categorie, quantiteL), vars.commandeId, vars.lotsExclus
+         Sorties : vars.statut (CONFIRMEE ou EN_ATTENTE_PRODUCTION), vars.lotId
+         =================================================================== -->
+    <sub-flow name="chercher-et-reserver-un-lot">
         <until-successful maxRetries="3" millisBetweenRetries="1000">
             <http:request config-ref="esb-amont-api" method="GET" path="/api/lots">
                 <http:query-params>#[{categorie: vars.cmd.categorie, statut: "EN_STOCK"}]</http:query-params>
             </http:request>
         </until-successful>
-        <set-variable variableName="lotChoisi" value="#[(payload filter ((l) -> l.commandeId == null and l.volumeL >= vars.cmd.quantiteL))[0]]"/>
+        <set-variable variableName="lotChoisi" value="#[output application/java --- (payload filter ((l) -> l.commandeId == null and l.volumeL >= vars.cmd.quantiteL and not (vars.lotsExclus contains l.id)))[0]]"/>
 
         <choice doc:name="Lot disponible ?">
             <when expression="#[vars.lotChoisi != null]">
@@ -203,21 +233,42 @@ output application/json
                 </until-successful>
                 <set-variable variableName="statut" value="CONFIRMEE"/>
                 <set-variable variableName="lotId" value="#[vars.lotChoisi.id]"/>
+                <logger level="INFO" message="#[output application/java --- 'Commande ' ++ vars.commandeId ++ ' : lot ' ++ vars.lotId ++ ' réservé']"/>
             </when>
             <otherwise>
                 <set-variable variableName="statut" value="EN_ATTENTE_PRODUCTION"/>
                 <set-variable variableName="lotId" value="#[null]"/>
-                <logger level="INFO" message="#['Commande ' ++ vars.commandeId ++ ' en attente de production']"/>
+                <logger level="INFO" message="#[output application/java --- 'Commande ' ++ vars.commandeId ++ ' en attente de production']"/>
             </otherwise>
         </choice>
+    </sub-flow>
 
-        <db:insert config-ref="aval-db">
-            <db:sql>INSERT INTO commande (id, client_id, categorie, quantite_l, lot_id, statut, date_commande) VALUES (:id, :clientId, :categorie, :quantiteL, :lotId, :statut, CURRENT_TIMESTAMP)</db:sql>
-            <db:input-parameters>#[{id: vars.commandeId, clientId: vars.cmd.clientId, categorie: vars.cmd.categorie, quantiteL: vars.cmd.quantiteL, lotId: vars.lotId, statut: vars.statut}]</db:input-parameters>
-        </db:insert>
-        <set-variable variableName="id" value="#[vars.commandeId]"/>
+    <!-- Étape 3, L9 : réservation relancée par Camunda (P2), avec les lots exclus après un certificat refusé -->
+    <flow name="post:\commandes\(id)\reservation:application\json:aval-config">
+        <set-variable variableName="lotsExclus" value="#[output application/java --- payload.lotsExclus default []]"/>
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
         <flow-ref name="lire-commande"/>
-        <set-variable variableName="httpStatus" value="201"/>
+        <set-variable variableName="commande" value="#[payload]"/>
+        <choice doc:name="Réservation nécessaire ?">
+            <when expression="#[output application/java --- ['EXPEDIEE', 'FACTUREE', 'PAYEE'] contains vars.commande.statut]">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' déjà expédiée (statut ' ++ vars.commande.statut ++ ')']"/>
+            </when>
+            <when expression="#[output application/java --- vars.commande.statut == 'CONFIRMEE' and vars.commande.lotId != null and not (vars.lotsExclus contains vars.commande.lotId)]">
+                <!-- Appel rejoué par Camunda après une panne : la réservation existe déjà -->
+                <logger level="INFO" message="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' déjà confirmée sur le lot ' ++ vars.commande.lotId]"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="cmd" value="#[output application/java --- {categorie: vars.commande.categorie, quantiteL: vars.commande.quantiteL}]"/>
+                <set-variable variableName="commandeId" value="#[output application/java --- vars.commande.id]"/>
+                <flow-ref name="chercher-et-reserver-un-lot"/>
+                <db:update config-ref="aval-db">
+                    <db:sql>UPDATE commande SET statut = :statut, lot_id = :lotId WHERE id = :id</db:sql>
+                    <db:input-parameters>#[{id: vars.commandeId, statut: vars.statut, lotId: vars.lotId}]</db:input-parameters>
+                </db:update>
+                <set-variable variableName="id" value="#[vars.commandeId]"/>
+                <flow-ref name="lire-commande"/>
+            </otherwise>
+        </choice>
     </flow>
 
     <flow name="get:\commandes\(id):aval-config">
@@ -232,7 +283,7 @@ output application/json
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Commande introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Commande introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -247,9 +298,29 @@ commande(payload[0])]]></ee:set-payload></ee:message></ee:transform>
         <set-variable variableName="id" value="#[output application/java --- payload.commandeId]"/>
         <flow-ref name="lire-commande"/>
         <set-variable variableName="commande" value="#[payload]"/>
+        <!-- Étape 3, L10 : une commande déjà facturée renvoie sa facture (appel rejoué par Camunda), sans second export Sage -->
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT id FROM facture WHERE commande_id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.commande.id}]</db:input-parameters>
+        </db:select>
+        <choice doc:name="Déjà facturée ?">
+            <when expression="#[not isEmpty(payload)]">
+                <set-variable variableName="id" value="#[(payload[0] mapObject ((v, k) -> {(lower(k as String)): v})).id]"/>
+                <logger level="INFO" message="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' déjà facturée (' ++ vars.id ++ ')']"/>
+                <flow-ref name="lire-facture"/>
+                <set-variable variableName="httpStatus" value="200"/>
+            </when>
+            <otherwise>
+                <flow-ref name="creer-facture"/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <sub-flow name="creer-facture">
+        <!-- Étape 3, L10 : une commande expédiée (P2) est facturable, comme une commande confirmée (étape 2) -->
         <choice>
-            <when expression="#[vars.commande.statut != 'CONFIRMEE']">
-                <raise-error type="OLEA:CONFLICT" description="#['Commande ' ++ vars.commande.id ++ ' non facturable (statut ' ++ vars.commande.statut ++ ')']"/>
+            <when expression="#[output application/java --- not (['CONFIRMEE', 'EXPEDIEE'] contains vars.commande.statut)]">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' non facturable (statut ' ++ vars.commande.statut ++ ')']"/>
             </when>
         </choice>
         <ee:transform>
@@ -291,10 +362,10 @@ var date = now() as String {format: "ddMMyyyy"}
       Libelle: "Vente huile " ++ c.categorie, Debit: "", Credit: f.montant }
 ]]]></ee:set-payload></ee:message></ee:transform>
         <file:write config-ref="sage-files" path="#[p('sage.import.dir') ++ '/facture-' ++ vars.factureId ++ '.csv']" createParentDirectories="true"/>
-        <logger level="INFO" message="#['Facture ' ++ vars.factureId ++ ' exportée vers Sage']"/>
+        <logger level="INFO" message="#[output application/java --- 'Facture ' ++ vars.factureId ++ ' exportée vers Sage']"/>
         <set-payload value="#[vars.facture]"/>
         <set-variable variableName="httpStatus" value="201"/>
-    </flow>
+    </sub-flow>
 
     <flow name="get:\factures\(id):aval-config">
         <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
@@ -308,7 +379,7 @@ var date = now() as String {format: "ddMMyyyy"}
         </db:select>
         <choice>
             <when expression="#[isEmpty(payload)]">
-                <raise-error type="OLEA:NOT_FOUND" description="#['Facture introuvable : ' ++ vars.id]"/>
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Facture introuvable : ' ++ vars.id]"/>
             </when>
         </choice>
         <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
@@ -328,7 +399,7 @@ facture(payload[0])]]></ee:set-payload></ee:message></ee:transform>
         <set-variable variableName="commande" value="#[payload]"/>
         <choice>
             <when expression="#[vars.commande.lotId == null]">
-                <raise-error type="OLEA:CONFLICT" description="#['Commande ' ++ vars.commande.id ++ ' sans lot affecté']"/>
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' sans lot affecté']"/>
             </when>
         </choice>
         <until-successful maxRetries="3" millisBetweenRetries="1000">
@@ -347,4 +418,228 @@ output application/json
     agriculteurs: payload.agriculteurs
 }]]></ee:set-payload></ee:message></ee:transform>
     </flow>
+
+    <!-- =====================================================================
+         Étape 3, L9 : service Expéditions
+         Liste de colisage d'une commande confirmée (porte l'identifiant du lot),
+         puis déclaration d'exportation saisie par le déclarant en douane.
+         ===================================================================== -->
+    <flow name="post:\expeditions:application\json:aval-config">
+        <set-variable variableName="nouvelle" value="#[output application/java --- payload]"/>
+        <set-variable variableName="id" value="#[vars.nouvelle.commandeId]"/>
+        <flow-ref name="lire-commande"/>
+        <set-variable variableName="commande" value="#[payload]"/>
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT id FROM expedition WHERE commande_id = :commandeId</db:sql>
+            <db:input-parameters>#[{commandeId: vars.commande.id}]</db:input-parameters>
+        </db:select>
+        <choice doc:name="Expédition déjà établie ?">
+            <when expression="#[not isEmpty(payload)]">
+                <!-- Appel rejoué : une commande a une seule liste de colisage -->
+                <set-variable variableName="expeditionId" value="#[(payload[0] mapObject ((v, k) -> {(lower(k as String)): v})).id]"/>
+                <set-variable variableName="codeRetour" value="200"/>
+            </when>
+            <otherwise>
+                <choice>
+                    <when expression="#[vars.commande.statut != 'CONFIRMEE' or vars.commande.lotId == null]">
+                        <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Commande ' ++ vars.commande.id ++ ' non expédiable (statut ' ++ vars.commande.statut ++ ') : aucun lot confirmé']"/>
+                    </when>
+                </choice>
+                <ee:transform>
+                    <ee:variables><ee:set-variable variableName="expeditionId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("EXP")]]></ee:set-variable></ee:variables>
+                </ee:transform>
+                <db:insert config-ref="aval-db">
+                    <db:sql>INSERT INTO expedition (id, commande_id, lot_id, conditionnement, nombre_colis, poids_brut_kg, statut, date_expedition) VALUES (:id, :commandeId, :lotId, :conditionnement, :nombreColis, :poidsBrutKg, 'PREPAREE', CURRENT_TIMESTAMP)</db:sql>
+                    <db:input-parameters>#[output application/java --- {id: vars.expeditionId, commandeId: vars.commande.id, lotId: vars.commande.lotId, conditionnement: vars.nouvelle.conditionnement, nombreColis: vars.nouvelle.nombreColis, poidsBrutKg: vars.nouvelle.poidsBrutKg}]</db:input-parameters>
+                </db:insert>
+                <logger level="INFO" message="#[output application/java --- 'Liste de colisage ' ++ vars.expeditionId ++ ' : commande ' ++ vars.commande.id ++ ', lot ' ++ vars.commande.lotId]"/>
+                <set-variable variableName="codeRetour" value="201"/>
+            </otherwise>
+        </choice>
+        <set-variable variableName="id" value="#[vars.expeditionId]"/>
+        <flow-ref name="lire-expedition"/>
+        <set-variable variableName="httpStatus" value="#[vars.codeRetour]"/>
+    </flow>
+
+    <flow name="get:\expeditions\(id):aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-expedition"/>
+    </flow>
+
+    <sub-flow name="lire-expedition">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT e.*, c.client_id, c.categorie, c.quantite_l FROM expedition e JOIN commande c ON c.id = e.commande_id WHERE e.id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Expédition introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+expedition(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <flow name="put:\expeditions\(id)\declaration:application\json:aval-config">
+        <set-variable variableName="numero" value="#[output application/java --- payload.numeroDeclaration]"/>
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-expedition"/>
+        <set-variable variableName="expedition" value="#[payload]"/>
+        <choice doc:name="Déjà dédouanée ?">
+            <when expression="#[output application/java --- vars.expedition.statut == 'DEDOUANEE' and vars.expedition.numeroDeclaration == vars.numero]">
+                <!-- Appel rejoué avec le même numéro : rien à changer -->
+                <logger level="INFO" message="#[output application/java --- 'Déclaration ' ++ vars.numero ++ ' déjà enregistrée']"/>
+            </when>
+            <when expression="#[vars.expedition.statut == 'DEDOUANEE']">
+                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Expédition ' ++ vars.id ++ ' déjà dédouanée sous la déclaration ' ++ vars.expedition.numeroDeclaration]"/>
+            </when>
+            <otherwise>
+                <db:update config-ref="aval-db">
+                    <db:sql>UPDATE expedition SET statut = 'DEDOUANEE', numero_declaration = :numero, date_declaration = CURRENT_TIMESTAMP WHERE id = :id</db:sql>
+                    <db:input-parameters>#[{id: vars.id, numero: vars.numero}]</db:input-parameters>
+                </db:update>
+                <db:update config-ref="aval-db">
+                    <db:sql>UPDATE commande SET statut = 'EXPEDIEE' WHERE id = :commandeId AND statut = 'CONFIRMEE'</db:sql>
+                    <db:input-parameters>#[{commandeId: vars.expedition.commandeId}]</db:input-parameters>
+                </db:update>
+                <logger level="INFO" message="#[output application/java --- 'Expédition ' ++ vars.id ++ ' dédouanée (déclaration ' ++ vars.numero ++ '), commande ' ++ vars.expedition.commandeId ++ ' expédiée']"/>
+                <flow-ref name="lire-expedition"/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- =====================================================================
+         Étape 3, L10 : service Paiements
+         VIREMENT_AGRICULTEUR (P1) et ENCAISSEMENT_CLIENT (P2). Chaque paiement est écrit au format
+         d'import de Sage 100 (mêmes colonnes que les factures), à côté des factures : Sage ne change pas.
+         ===================================================================== -->
+    <flow name="post:\paiements:application\json:aval-config">
+        <set-variable variableName="demande" value="#[output application/java --- payload]"/>
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT id, tiers_id FROM paiement WHERE type_paiement = :typePaiement AND reference = :reference</db:sql>
+            <db:input-parameters>#[{typePaiement: vars.demande['type'], reference: vars.demande.reference}]</db:input-parameters>
+        </db:select>
+        <choice doc:name="Paiement déjà enregistré ?">
+            <when expression="#[not isEmpty(payload)]">
+                <!-- Appel rejoué par Camunda : ni second enregistrement, ni second fichier Sage -->
+                <set-variable variableName="existant" value="#[payload[0] mapObject ((v, k) -> {(lower(k as String)): v})]"/>
+                <choice>
+                    <when expression="#[vars.existant.tiers_id != vars.demande.tiersId]">
+                        <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'Référence ' ++ vars.demande.reference ++ ' déjà payée pour le tiers ' ++ vars.existant.tiers_id]"/>
+                    </when>
+                </choice>
+                <set-variable variableName="paiementId" value="#[vars.existant.id]"/>
+                <logger level="INFO" message="#[output application/java --- 'Paiement déjà enregistré : ' ++ vars.paiementId]"/>
+                <set-variable variableName="codeRetour" value="200"/>
+            </when>
+            <otherwise>
+                <choice doc:name="Encaissement d'une facture ?">
+                    <when expression="#[vars.demande['type'] == 'ENCAISSEMENT_CLIENT']">
+                        <set-variable variableName="id" value="#[vars.demande.reference]"/>
+                        <flow-ref name="lire-facture"/>
+                        <set-variable variableName="facture" value="#[payload]"/>
+                        <set-variable variableName="id" value="#[vars.facture.commandeId]"/>
+                        <flow-ref name="lire-commande"/>
+                        <set-variable variableName="commande" value="#[payload]"/>
+                        <choice>
+                            <when expression="#[output application/java --- vars.commande.clientId != vars.demande.tiersId]">
+                                <raise-error type="OLEA:CONFLICT" description="#[output application/java --- 'La facture ' ++ vars.facture.id ++ ' concerne le client ' ++ vars.commande.clientId ++ ', pas ' ++ vars.demande.tiersId]"/>
+                            </when>
+                        </choice>
+                    </when>
+                </choice>
+                <ee:transform>
+                    <ee:variables>
+                        <ee:set-variable variableName="paiementId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("PAI")]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <set-variable variableName="fichier" value="#['paiement-' ++ vars.paiementId ++ '.csv']"/>
+                <!-- Écritures au format d'import de Sage 100 -->
+                <ee:transform>
+                    <ee:variables><ee:set-variable variableName="ecritures"><![CDATA[%dw 2.0
+output application/csv separator=";", header=true
+var d = vars.demande
+var date = now() as String {format: "ddMMyyyy"}
+var libelle = (d.libelle default d.reference) ++ " (" ++ d.devise ++ ")"
+---
+if (d['type'] == "VIREMENT_AGRICULTEUR") [
+    // Achat des olives : charge au débit, dette envers l'agriculteur au crédit
+    { Journal: "ACH", Date: date, Piece: d.reference, CompteGeneral: p("sage.compte.achats"), CompteTiers: "",
+      Libelle: "Achat olives " ++ libelle, Debit: d.montant, Credit: "" },
+    { Journal: "ACH", Date: date, Piece: d.reference, CompteGeneral: p("sage.compte.fournisseurs"), CompteTiers: d.tiersId,
+      Libelle: "Achat olives " ++ libelle, Debit: "", Credit: d.montant },
+    // Virement : la dette est soldée, la banque est créditée
+    { Journal: "BQ", Date: date, Piece: vars.paiementId, CompteGeneral: p("sage.compte.fournisseurs"), CompteTiers: d.tiersId,
+      Libelle: "Virement " ++ libelle, Debit: d.montant, Credit: "" },
+    { Journal: "BQ", Date: date, Piece: vars.paiementId, CompteGeneral: p("sage.compte.banque"), CompteTiers: "",
+      Libelle: "Virement " ++ libelle, Debit: "", Credit: d.montant }
+] else [
+    // Encaissement : la banque est débitée, la créance sur le client est soldée
+    { Journal: "BQ", Date: date, Piece: vars.paiementId, CompteGeneral: p("sage.compte.banque"), CompteTiers: "",
+      Libelle: "Encaissement facture " ++ d.reference ++ " " ++ (d.referenceBancaire default "") ++ " (" ++ d.devise ++ ")",
+      Debit: d.montant, Credit: "" },
+    { Journal: "BQ", Date: date, Piece: vars.paiementId, CompteGeneral: p("sage.compte.clients"), CompteTiers: d.tiersId,
+      Libelle: "Encaissement facture " ++ d.reference ++ " (" ++ d.devise ++ ")", Debit: "", Credit: d.montant }
+]]]></ee:set-variable></ee:variables>
+                </ee:transform>
+                <!-- Une seule transaction : si le fichier Sage ne peut pas être écrit, le paiement n'est pas enregistré
+                     et Camunda rejoue l'appel (pas de paiement sans écriture, pas d'écriture en double) -->
+                <try transactionalAction="ALWAYS_BEGIN" doc:name="Enregistrer et exporter">
+                    <db:insert config-ref="aval-db">
+                        <db:sql>INSERT INTO paiement (id, type_paiement, reference, tiers_id, montant, devise, libelle, reference_bancaire, date_paiement, fichier_sage) VALUES (:id, :typePaiement, :reference, :tiersId, :montant, :devise, :libelle, :referenceBancaire, CURRENT_TIMESTAMP, :fichier)</db:sql>
+                        <db:input-parameters>#[{id: vars.paiementId, typePaiement: vars.demande['type'], reference: vars.demande.reference, tiersId: vars.demande.tiersId, montant: vars.demande.montant, devise: vars.demande.devise, libelle: vars.demande.libelle, referenceBancaire: vars.demande.referenceBancaire, fichier: vars.fichier}]</db:input-parameters>
+                    </db:insert>
+                    <choice>
+                        <when expression="#[vars.demande['type'] == 'ENCAISSEMENT_CLIENT']">
+                            <db:update config-ref="aval-db">
+                                <db:sql>UPDATE commande SET statut = 'PAYEE' WHERE id = :id</db:sql>
+                                <db:input-parameters>#[{id: vars.commande.id}]</db:input-parameters>
+                            </db:update>
+                        </when>
+                    </choice>
+                    <file:write config-ref="sage-files" path="#[p('sage.import.dir') ++ '/' ++ vars.fichier]" createParentDirectories="true">
+                        <file:content>#[vars.ecritures]</file:content>
+                    </file:write>
+                </try>
+                <logger level="INFO" message="#[output application/java --- 'Paiement ' ++ vars.paiementId ++ ' (' ++ vars.demande['type'] ++ ') exporté vers Sage : ' ++ vars.fichier]"/>
+                <set-variable variableName="codeRetour" value="201"/>
+            </otherwise>
+        </choice>
+        <set-variable variableName="id" value="#[vars.paiementId]"/>
+        <flow-ref name="lire-paiement"/>
+        <set-variable variableName="httpStatus" value="#[vars.codeRetour]"/>
+    </flow>
+
+    <flow name="get:\paiements\(id):aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-paiement"/>
+    </flow>
+
+    <sub-flow name="lire-paiement">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT * FROM paiement WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#[output application/java --- 'Paiement introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+paiement(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
 </mule>

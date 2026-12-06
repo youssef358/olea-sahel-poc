@@ -1,0 +1,29 @@
+<!-- P2, « Conditionner et préparer l'expédition » (Logistique & Conditionnement) -->
+<!-- Le nom du formulaire ne doit pas reprendre celui d un champ (ici « conditionnement ») : AngularJS les confondrait. -->
+<form role="form" name="preparationExpedition">
+  <p class="text-muted">Saisir le conditionnement. Le service Expéditions établit la liste de colisage,
+    qui porte l'identifiant du lot (traçabilité jusqu'aux agriculteurs).</p>
+  <div class="form-group">
+    <label class="control-label">Commande et lot</label>
+    <input class="form-control" cam-variable-name="commandeId" readonly>
+    <input class="form-control" cam-variable-name="lotId" readonly>
+  </div>
+  <div class="form-group">
+    <label for="conditionnement" class="control-label">Conditionnement</label>
+    <select id="conditionnement" class="form-control" cam-variable-name="conditionnement" cam-variable-type="String" required>
+      <option value="Bidons inox 20 L">Bidons inox 20 L</option>
+      <option value="Bouteilles verre 75 cl, cartons de 12">Bouteilles verre 75 cl, cartons de 12</option>
+      <option value="Fûts 200 L">Fûts 200 L</option>
+    </select>
+  </div>
+  <div class="form-group">
+    <label for="nombreColis" class="control-label">Nombre de colis</label>
+    <input id="nombreColis" type="number" min="1" step="1" class="form-control"
+           cam-variable-name="nombreColis" cam-variable-type="Long" required>
+  </div>
+  <div class="form-group">
+    <label for="poidsBrutKg" class="control-label">Poids brut (kg)</label>
+    <input id="poidsBrutKg" type="number" min="1" step="0.1" class="form-control"
+           cam-variable-name="poidsBrutKg" cam-variable-type="Double" required>
+  </div>
+</form>

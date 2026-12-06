@@ -1,0 +1,23 @@
+<!-- P1, « Valider le bon d'achat » (Finance & Comptabilité) : le comptable fournisseurs vérifie avant le virement -->
+<form role="form" name="bonAchat">
+  <p class="text-muted">Vérifier le bon d'achat calculé par l'ESB amont.
+    Après validation, le virement est enregistré et exporté vers Sage 100.</p>
+  <div class="form-group">
+    <label class="control-label">Bon d'achat et agriculteur</label>
+    <input class="form-control" cam-variable-name="bonAchatId" readonly>
+    <input class="form-control" cam-variable-name="agriculteurId" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Catégorie et prix du kilo d'olives (TND)</label>
+    <input class="form-control" cam-variable-name="categorieAchat" readonly>
+    <input class="form-control" cam-variable-name="prixKg" readonly>
+  </div>
+  <div class="form-group">
+    <label class="control-label">Montant dû (TND)</label>
+    <input class="form-control" cam-variable-name="montantDu" readonly>
+  </div>
+  <div class="checkbox">
+    <label><input type="checkbox" cam-variable-name="bonValide" cam-variable-type="Boolean" required>
+      Bon d'achat vérifié, virement autorisé</label>
+  </div>
+</form>
