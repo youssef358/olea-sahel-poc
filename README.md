@@ -22,6 +22,7 @@ Camunda n'appelle jamais un port d'ESB directement et ne lit aucune base (princi
 | `gateway/` | Kong 3.9 sans base de données : `kong.yml` (routes, clés de test, limite de débit, journal), `docker-compose.yml` |
 | `demo.sh` | Démo des services des ESB (étape 2), puis des services de l'étape 3 et des contrôles de Kong |
 | `demo-camunda.sh` | Démo de bout en bout de P1 et P2 dans Camunda (sept scénarios, avec vérification des données) |
+| `DEMO.md` | La démonstration pas à pas : automatique, ou à la main dans la Tasklist pour une présentation |
 | `mesures.sh` | Durées lues dans l'historique de Camunda, temps de la traçabilité, surcoût de Kong, incident |
 | `docs/strategie-esb.md` | Stratégie ESB : flux, modes synchrone et asynchrone, erreurs, passerelle |
 | `rapport/` | Sources Typst, figures et `rapport-etape3.pdf` |
@@ -69,11 +70,11 @@ Versions utilisées pour le PoC : Camunda 7.18 (Tomcat 9.0.58), Mule 4.13 EE, Ko
 ### 1. Passerelle Kong
 
 ```sh
-cd gateway
-docker compose up -d
-curl -i http://localhost:8000/api/amont/lots      # 401 : la clé manque, Kong refuse
-docker logs -f oleasahel-kong                     # journal des appels (une ligne JSON par appel)
+cd gateway && docker compose up -d && cd ..
+curl -i http://localhost:8000/api/amont/lots      # 401 : la clé manque, Kong refuse, il est donc prêt
 ```
+
+Journal des appels : `docker logs -f oleasahel-kong` (une ligne JSON par appel ; Ctrl+C pour en sortir).
 
 Kong lit `kong.yml` au démarrage (mode sans base). Après une modification : `docker compose restart`.
 Kong joint les ESB par `host.docker.internal` (ports 8091 et 8092 de la machine).
@@ -120,7 +121,8 @@ démonstration demande alors de relancer les ESB à la main.
 ### 3. Camunda 7
 
 1. Décompresser `camunda-bpm-tomcat-7.18.0.zip` (lien plus haut). Appelons `<camunda>` le dossier obtenu.
-2. Dans `<camunda>/server/apache-tomcat-9.0.58/conf/bpm-platform.xml`, ajouter dans `<properties>` du moteur :
+2. Dans `<camunda>/server/apache-tomcat-9.0.58/conf/bpm-platform.xml`, ajouter cette ligne dans le premier bloc
+   `<properties>` de `<process-engine name="default">` (celui qui vient avant `<plugins>`) :
 
    ```xml
    <!-- identifiants des utilisateurs avec un point : agent.reception -->
@@ -162,10 +164,13 @@ et `OLEA_DELAI_RELANCE` la remplacent sans reconstruire le WAR.
 ### 4. Démonstrations et mesures
 
 ```sh
+sh demo.sh             # services des ESB et contrôles de Kong, sur les données neuves du démarrage de Mule
 sh demo-camunda.sh     # P1 et P2 de bout en bout (MULE_HOME défini, étape 2) : incident d'abord, puis six scénarios
 sh mesures.sh          # juste après : durées des dossiers, traçabilité, coût de Kong, incident
-sh demo.sh             # services des ESB, à travers Kong : en dernier, car il crée ses propres données
 ```
+
+L'ordre compte : les deux scripts de démonstration consomment les lots de test. `demo.sh` a besoin des données
+neuves que les ESB chargent au démarrage ; `demo-camunda.sh` remet lui-même les ESB à neuf avant de commencer.
 
 **Résultat attendu.** Chaque contrôle affiche `OK` et le script finit par « Démonstration terminée ». Une
 erreur arrête le script avec `ÉCHEC :` et la cause. La sortie d'une exécution réussie est dans
@@ -178,49 +183,18 @@ de relance de P2).
   lot, la commande sans lot (minuteur puis message « lot disponible »). Chaque scénario vérifie les données
   des ESB à travers Kong. Modes : `scenarios` (sans l'incident), `incident` (seul).
   `PAUSE_INCIDENT=60` laisse une minute pour voir l'incident dans Cockpit.
-- `demo.sh` crée ses propres données : le lancer après `demo-camunda.sh` et `mesures.sh`, pas avant.
+- Pour relancer `demo.sh` plus tard, remettre d'abord les ESB à neuf : redéposer les deux `.jar` dans
+  `$MULE_HOME/apps` (étape 2, point 3).
 
 ### 5. À la main dans la Tasklist
 
-Pour une présentation, on peut jouer l'histoire du rapport à la main, en changeant d'utilisateur à chaque tâche
-(mots de passe dans « Comptes et clés de test », plus bas).
+Pour une présentation, on joue l'histoire du rapport à la main, en se connectant sous le nom de chaque employé :
+le pas à pas est dans [DEMO.md](DEMO.md) (scènes, valeurs à saisir, ce qu'il faut montrer, que faire en cas
+d'erreur).
 
 - Tasklist : http://localhost:8080/camunda/app/tasklist/ ; Cockpit : http://localhost:8080/camunda/app/cockpit/
-- Partir de données neuves : redéposer les deux `.jar` dans `$MULE_HOME/apps` (étape 2, point 3), sinon Salah
-  est déjà connu et la tâche « Enregistrer le nouvel agriculteur » n'apparaît pas.
-- Chaque utilisateur ouvre le filtre « Tâches de mon département », clique sur la tâche, puis « Claim » (la
-  prendre), remplit le formulaire et clique « Complete ». La tâche suivante arrive en moins d'une seconde.
-
-**P1 : Salah apporte ses olives.**
-
-| Qui se connecte | Tâche | Ce qu'on saisit |
-|---|---|---|
-| `agent.reception` | « Start process », puis « P1 - Réception et paiement des apports d'olives » | CIN `07345612` |
-| `agent.reception` | Enregistrer le nouvel agriculteur | Salah Mabrouk, région Sfax, téléphone +216 98 456 789, case bio cochée |
-| `agent.reception` | Peser l'apport | bon de pesée `L-2001`, poids net `2000` |
-| `technicien.labo` | Prélever et analyser un échantillon | acidité `0.35`, sans défaut visible : la table de décision répond CONFORME |
-| `chef.production` | Affecter l'apport à un lot | cuve `Cuve inox n° 3` (le lot LOT-2026-001 est proposé) |
-| `comptable.fournisseurs` | Valider le bon d'achat | cocher « Bon d'achat vérifié » : 4 800 TND, virement et fichier pour Sage |
-
-Pour montrer un refus, refaire P1 avec le CIN `04598761` (Fatma Trabelsi), bon `L-2003`, `2200` kg, acidité
-`1.2` et défauts visibles cochés : la table répond REFUSE et l'agent de réception reçoit le motif à communiquer.
-
-**P2 : l'importateur commande 500 L d'huile bio.**
-
-| Qui se connecte | Tâche | Ce qu'on saisit |
-|---|---|---|
-| `charge.export` | « Start process », puis « P2 - Traitement d'une commande export » | client Nordisk Olivhandel AB, extra vierge bio, `500` L |
-| `resp.qualite` | Signer le certificat d'analyse | décision « Signer le certificat » (acidité maximale 0,4 %, limite 0,8 %) |
-| `agent.logistique` | Conditionner et préparer l'expédition | `Bidons inox 20 L`, `25` colis, `520` kg |
-| `declarant.douane` | Accomplir les formalités douanières | déclaration `EX1-2026-004512` |
-| `comptable.clients` | Encaisser le paiement | avis `AVIS-2026-0778`, montant `6000` |
-
-Ensuite, `admin.si` ouvre Cockpit : les deux dossiers sont terminés, avec leur historique et la décision de la
-table. Pour montrer la panne, lancer `PAUSE_INCIDENT=60 sh demo-camunda.sh incident` : pendant une minute,
-Cockpit montre le dossier arrêté et son incident.
-
-Le formulaire de démarrage de P2 lit la liste des clients à travers Kong (clé de test des formulaires, autorisée
-par CORS pour `http://localhost:8080`).
+- Le formulaire de démarrage de P2 lit la liste des clients à travers Kong (clé de test des formulaires,
+  autorisée par CORS pour `http://localhost:8080`).
 
 ### 6. Rapport de l'étape 3
 
