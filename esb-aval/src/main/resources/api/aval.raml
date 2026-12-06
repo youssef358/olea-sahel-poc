@@ -1,0 +1,70 @@
+#%RAML 1.0
+title: Oléa Sahel - API aval
+version: v1
+baseUri: http://localhost:8092/api
+mediaType: application/json
+uses:
+  T: types/oleasahel-types.raml
+
+/clients:
+  description: Référentiel des clients.
+  get:
+    responses:
+      200:
+        body: T.Client[]
+  post:
+    body: T.NouveauClient
+    responses:
+      201:
+        body: T.Client
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Client
+        404:
+          body: T.Erreur
+
+/commandes:
+  description: Commandes export. Sans lot disponible, la commande passe EN_ATTENTE_PRODUCTION.
+  post:
+    body: T.NouvelleCommande
+    responses:
+      201:
+        body: T.Commande
+      404:
+        body: T.Erreur
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Commande
+        404:
+          body: T.Erreur
+
+/factures:
+  description: Factures, exportées vers Sage 100.
+  post:
+    body: T.NouvelleFacture
+    responses:
+      201:
+        body: T.Facture
+      404:
+        body: T.Erreur
+      409:
+        body: T.Erreur
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Facture
+        404:
+          body: T.Erreur
+    /tracabilite:
+      description: Traçabilité de la facture jusqu'aux agriculteurs.
+      get:
+        responses:
+          200:
+            body: object
+          404:
+            body: T.Erreur

@@ -1,0 +1,146 @@
+#%RAML 1.0 Library
+usage: Types communs aux deux API
+
+types:
+  Agriculteur:
+    properties:
+      id: string
+      nom: string
+      cin: string
+      region?: string
+      telephone?: string
+      bio: boolean
+    example: { id: AGR-001, nom: Mohamed Ben Salah, cin: "04512345", region: Sfax, telephone: "+216 98 111 222", bio: true }
+
+  NouvelAgriculteur:
+    properties:
+      nom: string
+      cin:
+        type: string
+        pattern: ^[0-9]{8}$
+      region?: string
+      telephone?: string
+      bio: boolean
+    example: { nom: Ali Gargouri, cin: "06987654", region: Sfax, bio: false }
+
+  StatutApport:
+    type: string
+    enum: [RECU, CONFORME, DECLASSE, REFUSE]
+
+  Apport:
+    properties:
+      id: string
+      agriculteurId: string
+      dateApport: string
+      poidsKg: number
+      statut: StatutApport
+      acidite?: number | nil
+      lotId?: string | nil
+
+  NouvelApport:
+    properties:
+      agriculteurId: string
+      poidsKg:
+        type: number
+        minimum: 1
+    example: { agriculteurId: AGR-002, poidsKg: 1850 }
+
+  PesageProLivraison:
+    description: Format du logiciel PesagePro.
+    properties:
+      num_livraison: string
+      code_fournisseur: string
+      poids_net_kg: number
+      date_pesee?: string
+    example: { num_livraison: L-1203, code_fournisseur: AGR-003, poids_net_kg: 2400, date_pesee: "2026-11-22T08:10:00" }
+
+  ResultatAnalyse:
+    properties:
+      statut:
+        type: string
+        enum: [CONFORME, DECLASSE, REFUSE]
+      acidite:
+        type: number
+        minimum: 0
+    example: { statut: CONFORME, acidite: 0.4 }
+
+  Categorie:
+    type: string
+    enum: [EXTRA_VIERGE, EXTRA_VIERGE_BIO, LAMPANTE]
+
+  Lot:
+    properties:
+      id: string
+      categorie: Categorie
+      volumeL: number
+      statut:
+        type: string
+        enum: [EN_STOCK, RESERVE, EXPEDIE]
+      commandeId?: string | nil
+      dateCreation: string
+
+  DemandeReservation:
+    properties:
+      commandeId: string
+    example: { commandeId: CMD-1A2B3C }
+
+  Tracabilite:
+    properties:
+      lot: Lot
+      nombreApports: integer
+      apports: object[]
+      agriculteurs: Agriculteur[]
+
+  Client:
+    properties:
+      id: string
+      raisonSociale: string
+      pays: string
+      email?: string
+    example: { id: CLI-001, raisonSociale: Huilerie du Midi Import, pays: France, email: achats@exemple-midi.test }
+
+  NouveauClient:
+    properties:
+      raisonSociale: string
+      pays: string
+      email?: string
+    example: { raisonSociale: Nordic Oils, pays: Suède, email: contact@exemple-nordic.test }
+
+  Commande:
+    properties:
+      id: string
+      clientId: string
+      categorie: Categorie
+      quantiteL: number
+      lotId?: string | nil
+      statut:
+        type: string
+        enum: [CONFIRMEE, EN_ATTENTE_PRODUCTION, FACTUREE]
+      dateCommande: string
+
+  NouvelleCommande:
+    properties:
+      clientId: string
+      categorie: Categorie
+      quantiteL:
+        type: number
+        minimum: 1
+    example: { clientId: CLI-001, categorie: EXTRA_VIERGE_BIO, quantiteL: 500 }
+
+  Facture:
+    properties:
+      id: string
+      commandeId: string
+      montant: number
+      devise: string
+      dateFacture: string
+
+  NouvelleFacture:
+    properties:
+      commandeId: string
+    example: { commandeId: CMD-1A2B3C }
+
+  Erreur:
+    properties:
+      code: string
+      message: string

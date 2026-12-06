@@ -1,0 +1,99 @@
+#%RAML 1.0
+title: Oléa Sahel - API amont
+version: v1
+baseUri: http://localhost:8091/api
+mediaType: application/json
+uses:
+  T: types/oleasahel-types.raml
+
+/agriculteurs:
+  description: Référentiel des agriculteurs.
+  get:
+    responses:
+      200:
+        body: T.Agriculteur[]
+  post:
+    body: T.NouvelAgriculteur
+    responses:
+      201:
+        body: T.Agriculteur
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Agriculteur
+        404:
+          body: T.Erreur
+
+/apports:
+  description: Apports d'olives au moulin.
+  post:
+    body: T.NouvelApport
+    responses:
+      201:
+        body: T.Apport
+  /import-pesagepro:
+    description: Apport envoyé par le pont-bascule, au format PesagePro.
+    post:
+      body: T.PesageProLivraison
+      responses:
+        201:
+          body: T.Apport
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Apport
+        404:
+          body: T.Erreur
+    /analyse:
+      description: |
+        Résultat du laboratoire. CONFORME : lot extra vierge (ou bio).
+        DECLASSE : lot lampante. REFUSE : pas de lot.
+      put:
+        body: T.ResultatAnalyse
+        responses:
+          200:
+            body: T.Apport
+          404:
+            body: T.Erreur
+          409:
+            body: T.Erreur
+
+/lots:
+  description: Lots de production.
+  get:
+    queryParameters:
+      categorie?:
+        type: string
+      statut?:
+        type: string
+    responses:
+      200:
+        body: T.Lot[]
+  /{id}:
+    get:
+      responses:
+        200:
+          body: T.Lot
+        404:
+          body: T.Erreur
+    /reservation:
+      description: Réservation du lot pour une commande.
+      put:
+        body: T.DemandeReservation
+        responses:
+          200:
+            body: T.Lot
+          404:
+            body: T.Erreur
+          409:
+            body: T.Erreur
+    /tracabilite:
+      description: Apports et agriculteurs à l'origine du lot.
+      get:
+        responses:
+          200:
+            body: T.Tracabilite
+          404:
+            body: T.Erreur

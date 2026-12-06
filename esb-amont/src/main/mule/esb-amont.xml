@@ -1,0 +1,391 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ESB amont : agriculteurs, apports, analyses, lots -->
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties file="config.properties" doc:name="Configuration properties"/>
+
+    <http:listener-config name="amont-httpListenerConfig">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <apikit:config name="amont-config" api="amont.raml" outboundHeadersMapName="outboundHeaders" httpStatusVarName="httpStatus"/>
+
+    <db:config name="amont-db">
+        <db:generic-connection url="${db.url}" driverClassName="${db.driver}" user="${db.user}" password="${db.password}"/>
+    </db:config>
+
+    <!-- API -->
+    <flow name="amont-main">
+        <http:listener config-ref="amont-httpListenerConfig" path="/api/*">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+        <apikit:router config-ref="amont-config"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:BAD_REQUEST">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "REQUETE_INVALIDE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">400</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:NOT_FOUND, OLEA:NOT_FOUND">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "INTROUVABLE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">404</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="OLEA:CONFLICT">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "CONFLIT", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">409</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:METHOD_NOT_ALLOWED">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "METHODE_NON_AUTORISEE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">405</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:UNSUPPORTED_MEDIA_TYPE, APIKIT:NOT_ACCEPTABLE">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "FORMAT_NON_SUPPORTE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">415</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- Console : http://localhost:8091/console/ -->
+    <flow name="amont-console">
+        <http:listener config-ref="amont-httpListenerConfig" path="/console/*">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+        <apikit:console config-ref="amont-config"/>
+    </flow>
+
+    <!-- Données de test (db.init=true) -->
+    <flow name="amont-init-db">
+        <scheduler>
+            <scheduling-strategy><fixed-frequency frequency="1" timeUnit="DAYS"/></scheduling-strategy>
+        </scheduler>
+        <choice>
+            <when expression="#[p('db.init') == 'true']">
+                <db:execute-script config-ref="amont-db" file="db/amont.sql"/>
+                <logger level="INFO" message="Base amont initialisée"/>
+            </when>
+        </choice>
+    </flow>
+
+    <!-- Agriculteurs -->
+    <flow name="get:\agriculteurs:amont-config">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM agriculteur ORDER BY id</db:sql>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+payload map agriculteur($)]]></ee:set-payload></ee:message></ee:transform>
+    </flow>
+
+    <flow name="post:\agriculteurs:application\json:amont-config">
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="id"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("AGR")]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <db:insert config-ref="amont-db">
+            <db:sql>INSERT INTO agriculteur (id, nom, cin, region, telephone, bio) VALUES (:id, :nom, :cin, :region, :telephone, :bio)</db:sql>
+            <db:input-parameters>#[{id: vars.id, nom: payload.nom, cin: payload.cin, region: payload.region, telephone: payload.telephone, bio: payload.bio}]</db:input-parameters>
+        </db:insert>
+        <flow-ref name="lire-agriculteur"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </flow>
+
+    <flow name="get:\agriculteurs\(id):amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-agriculteur"/>
+    </flow>
+
+    <sub-flow name="lire-agriculteur">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM agriculteur WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Agriculteur introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+agriculteur(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Apports -->
+    <flow name="post:\apports:application\json:amont-config">
+        <set-variable variableName="nouvelApport" value="#[output application/java --- payload]"/>
+        <flow-ref name="creer-apport"/>
+    </flow>
+
+    <!-- Format PesagePro vers Apport -->
+    <flow name="post:\apports\import-pesagepro:application\json:amont-config">
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="nouvelApport"><![CDATA[%dw 2.0
+output application/java
+---
+{
+    agriculteurId: payload.code_fournisseur,
+    poidsKg: payload.poids_net_kg,
+    referenceExterne: payload.num_livraison
+}]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <logger level="INFO" message="#['Livraison PesagePro ' ++ payload.num_livraison ++ ' reçue']"/>
+        <flow-ref name="creer-apport"/>
+    </flow>
+
+    <sub-flow name="creer-apport">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT id FROM agriculteur WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.nouvelApport.agriculteurId}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Agriculteur inconnu : ' ++ (vars.nouvelApport.agriculteurId default '') ++ '']"/>
+            </when>
+        </choice>
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="id"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("APP")]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <db:insert config-ref="amont-db">
+            <db:sql>INSERT INTO apport (id, agriculteur_id, date_apport, poids_kg, statut) VALUES (:id, :agriculteurId, CURRENT_TIMESTAMP, :poidsKg, 'RECU')</db:sql>
+            <db:input-parameters>#[{id: vars.id, agriculteurId: vars.nouvelApport.agriculteurId, poidsKg: vars.nouvelApport.poidsKg}]</db:input-parameters>
+        </db:insert>
+        <flow-ref name="lire-apport"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </sub-flow>
+
+    <flow name="get:\apports\(id):amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-apport"/>
+    </flow>
+
+    <sub-flow name="lire-apport">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM apport WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Apport introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+apport(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Analyses -->
+    <flow name="put:\apports\(id)\analyse:application\json:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <set-variable variableName="analyse" value="#[output application/java --- payload]"/>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT a.statut AS statut_apport, a.poids_kg AS poids_kg, g.bio AS bio FROM apport a JOIN agriculteur g ON g.id = a.agriculteur_id WHERE a.id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Apport introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="ctx"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+var r = norm(payload[0])
+---
+{
+    statutActuel: r.statut_apport,
+    poidsKg: r.poids_kg,
+    categorie: vars.analyse.statut match {
+        case "DECLASSE" -> "LAMPANTE"
+        case "CONFORME" -> if (bool(r.bio)) "EXTRA_VIERGE_BIO" else "EXTRA_VIERGE"
+        else -> null
+    }
+}]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <choice>
+            <when expression="#[vars.ctx.statutActuel != 'RECU']">
+                <raise-error type="OLEA:CONFLICT" description="#['Apport déjà analysé (statut ' ++ vars.ctx.statutActuel ++ ')']"/>
+            </when>
+        </choice>
+        <choice doc:name="Qualité conforme ?">
+            <when expression="#[vars.analyse.statut == 'REFUSE']">
+                <db:update config-ref="amont-db">
+                    <db:sql>UPDATE apport SET statut = 'REFUSE', acidite = :acidite WHERE id = :id</db:sql>
+                    <db:input-parameters>#[{id: vars.id, acidite: vars.analyse.acidite}]</db:input-parameters>
+                </db:update>
+                <logger level="INFO" message="#['Apport ' ++ vars.id ++ ' refusé']"/>
+            </when>
+            <otherwise>
+                <flow-ref name="affecter-apport-a-un-lot"/>
+            </otherwise>
+        </choice>
+        <flow-ref name="lire-apport"/>
+    </flow>
+
+    <!-- Affectation de l'apport à un lot (rendement 20 %) -->
+    <sub-flow name="affecter-apport-a-un-lot">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT id FROM lot WHERE categorie = :categorie AND statut = 'EN_STOCK' AND commande_id IS NULL ORDER BY date_creation DESC LIMIT 1</db:sql>
+            <db:input-parameters>#[{categorie: vars.ctx.categorie}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <ee:transform>
+                    <ee:variables><ee:set-variable variableName="lotId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+"LOT-" ++ (now() as String {format: "yyyy"}) ++ "-" ++ upper((uuid() replace "-" with "")[0 to 3])]]></ee:set-variable></ee:variables>
+                </ee:transform>
+                <db:insert config-ref="amont-db">
+                    <db:sql>INSERT INTO lot (id, categorie, volume_l, statut, date_creation) VALUES (:id, :categorie, 0, 'EN_STOCK', CURRENT_TIMESTAMP)</db:sql>
+                    <db:input-parameters>#[{id: vars.lotId, categorie: vars.ctx.categorie}]</db:input-parameters>
+                </db:insert>
+            </when>
+            <otherwise>
+                <set-variable variableName="lotId" value="#[(payload[0] mapObject ((v, k) -> {(lower(k as String)): v})).id]"/>
+            </otherwise>
+        </choice>
+        <db:update config-ref="amont-db">
+            <db:sql>UPDATE lot SET volume_l = volume_l + :litres WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.lotId, litres: vars.ctx.poidsKg * 0.2}]</db:input-parameters>
+        </db:update>
+        <db:update config-ref="amont-db">
+            <db:sql>UPDATE apport SET statut = :statut, acidite = :acidite, lot_id = :lotId WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id, statut: vars.analyse.statut, acidite: vars.analyse.acidite, lotId: vars.lotId}]</db:input-parameters>
+        </db:update>
+        <logger level="INFO" message="#['Apport ' ++ vars.id ++ ' (' ++ vars.analyse.statut ++ ') affecté au lot ' ++ vars.lotId]"/>
+    </sub-flow>
+
+    <!-- Lots -->
+    <flow name="get:\lots:amont-config">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM lot WHERE (:categorie = '' OR categorie = :categorie) AND (:statut = '' OR statut = :statut) ORDER BY date_creation</db:sql>
+            <db:input-parameters>#[{categorie: attributes.queryParams.categorie default '', statut: attributes.queryParams.statut default ''}]</db:input-parameters>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+payload map lot($)]]></ee:set-payload></ee:message></ee:transform>
+    </flow>
+
+    <flow name="get:\lots\(id):amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-lot"/>
+    </flow>
+
+    <sub-flow name="lire-lot">
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT * FROM lot WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Lot introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+lot(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Appelé par l'ESB aval -->
+    <flow name="put:\lots\(id)\reservation:application\json:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <set-variable variableName="commandeId" value="#[output application/java --- payload.commandeId]"/>
+        <db:update config-ref="amont-db">
+            <db:sql>UPDATE lot SET statut = 'RESERVE', commande_id = :commandeId WHERE id = :id AND (statut = 'EN_STOCK' OR commande_id = :commandeId)</db:sql>
+            <db:input-parameters>#[{id: vars.id, commandeId: vars.commandeId}]</db:input-parameters>
+        </db:update>
+        <set-variable variableName="modifies" value="#[payload.affectedRows]"/>
+        <flow-ref name="lire-lot"/>
+        <choice>
+            <when expression="#[vars.modifies == 0]">
+                <raise-error type="OLEA:CONFLICT" description="#['Lot ' ++ vars.id ++ ' déjà réservé par la commande ' ++ (payload.commandeId default '?')]"/>
+            </when>
+        </choice>
+    </flow>
+
+    <flow name="get:\lots\(id)\tracabilite:amont-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-lot"/>
+        <set-variable variableName="lot" value="#[payload]"/>
+        <db:select config-ref="amont-db">
+            <db:sql>SELECT a.id AS apport_id, a.date_apport, a.poids_kg, a.statut, a.acidite, g.id AS agri_id, g.nom, g.cin, g.region, g.telephone, g.bio FROM apport a JOIN agriculteur g ON g.id = a.agriculteur_id WHERE a.lot_id = :id ORDER BY a.date_apport</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+var rows = payload map norm($)
+---
+{
+    lot: vars.lot,
+    nombreApports: sizeOf(rows),
+    apports: rows map {
+        id: $.apport_id,
+        dateApport: ts($.date_apport),
+        poidsKg: $.poids_kg,
+        statut: $.statut,
+        acidite: $.acidite,
+        agriculteurId: $.agri_id
+    },
+    agriculteurs: (rows distinctBy $.agri_id) map {
+        id: $.agri_id, nom: $.nom, cin: $.cin, region: $.region, telephone: $.telephone, bio: bool($.bio)
+    }
+}]]></ee:set-payload></ee:message></ee:transform>
+    </flow>
+</mule>

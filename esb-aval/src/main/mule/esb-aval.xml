@@ -1,0 +1,350 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ESB aval : clients, commandes, factures -->
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties file="config.properties" doc:name="Configuration properties"/>
+
+    <http:listener-config name="aval-httpListenerConfig">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <!-- ESB amont -->
+    <http:request-config name="esb-amont-api" responseTimeout="5000">
+        <http:request-connection host="${amont.host}" port="${amont.port}"/>
+    </http:request-config>
+
+    <apikit:config name="aval-config" api="aval.raml" outboundHeadersMapName="outboundHeaders" httpStatusVarName="httpStatus"/>
+
+    <db:config name="aval-db">
+        <db:generic-connection url="${db.url}" driverClassName="${db.driver}" user="${db.user}" password="${db.password}"/>
+    </db:config>
+
+    <file:config name="sage-files">
+        <file:connection/>
+    </file:config>
+
+    <!-- API -->
+    <flow name="aval-main">
+        <http:listener config-ref="aval-httpListenerConfig" path="/api/*">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+        <apikit:router config-ref="aval-config"/>
+        <error-handler>
+            <on-error-propagate type="APIKIT:BAD_REQUEST">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "REQUETE_INVALIDE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">400</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:NOT_FOUND, OLEA:NOT_FOUND">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "INTROUVABLE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">404</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="OLEA:CONFLICT">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "CONFLIT", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">409</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="HTTP:CONNECTIVITY, HTTP:TIMEOUT, MULE:RETRY_EXHAUSTED">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "ESB_AMONT_INDISPONIBLE", message: "ESB amont indisponible : " ++ (error.description default "")}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">503</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:METHOD_NOT_ALLOWED">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "METHODE_NON_AUTORISEE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">405</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:UNSUPPORTED_MEDIA_TYPE, APIKIT:NOT_ACCEPTABLE">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{code: "FORMAT_NON_SUPPORTE", message: error.description}]]></ee:set-payload></ee:message>
+                    <ee:variables><ee:set-variable variableName="httpStatus">415</ee:set-variable></ee:variables></ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- Console : http://localhost:8092/console/ -->
+    <flow name="aval-console">
+        <http:listener config-ref="aval-httpListenerConfig" path="/console/*">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+        <apikit:console config-ref="aval-config"/>
+    </flow>
+
+    <flow name="aval-init-db">
+        <scheduler>
+            <scheduling-strategy><fixed-frequency frequency="1" timeUnit="DAYS"/></scheduling-strategy>
+        </scheduler>
+        <choice>
+            <when expression="#[p('db.init') == 'true']">
+                <db:execute-script config-ref="aval-db" file="db/aval.sql"/>
+                <logger level="INFO" message="Base aval initialisée"/>
+            </when>
+        </choice>
+    </flow>
+
+    <!-- Clients -->
+    <flow name="get:\clients:aval-config">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT * FROM client ORDER BY id</db:sql>
+        </db:select>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+payload map client($)]]></ee:set-payload></ee:message></ee:transform>
+    </flow>
+
+    <flow name="post:\clients:application\json:aval-config">
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="id"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("CLI")]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <db:insert config-ref="aval-db">
+            <db:sql>INSERT INTO client (id, raison_sociale, pays, email) VALUES (:id, :raisonSociale, :pays, :email)</db:sql>
+            <db:input-parameters>#[{id: vars.id, raisonSociale: payload.raisonSociale, pays: payload.pays, email: payload.email}]</db:input-parameters>
+        </db:insert>
+        <flow-ref name="lire-client"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </flow>
+
+    <flow name="get:\clients\(id):aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-client"/>
+    </flow>
+
+    <sub-flow name="lire-client">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT * FROM client WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Client introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+client(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Commandes -->
+    <flow name="post:\commandes:application\json:aval-config">
+        <set-variable variableName="cmd" value="#[output application/java --- payload]"/>
+        <set-variable variableName="id" value="#[output application/java --- payload.clientId]"/>
+        <flow-ref name="lire-client"/>
+        <ee:transform>
+            <ee:variables><ee:set-variable variableName="commandeId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("CMD")]]></ee:set-variable></ee:variables>
+        </ee:transform>
+        <until-successful maxRetries="3" millisBetweenRetries="1000">
+            <http:request config-ref="esb-amont-api" method="GET" path="/api/lots">
+                <http:query-params>#[{categorie: vars.cmd.categorie, statut: "EN_STOCK"}]</http:query-params>
+            </http:request>
+        </until-successful>
+        <set-variable variableName="lotChoisi" value="#[(payload filter ((l) -> l.commandeId == null and l.volumeL >= vars.cmd.quantiteL))[0]]"/>
+
+        <choice doc:name="Lot disponible ?">
+            <when expression="#[vars.lotChoisi != null]">
+                <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{commandeId: vars.commandeId}]]></ee:set-payload></ee:message></ee:transform>
+                <until-successful maxRetries="3" millisBetweenRetries="1000">
+                    <http:request config-ref="esb-amont-api" method="PUT" path="/api/lots/{id}/reservation">
+                        <http:uri-params>#[{id: vars.lotChoisi.id}]</http:uri-params>
+                    </http:request>
+                </until-successful>
+                <set-variable variableName="statut" value="CONFIRMEE"/>
+                <set-variable variableName="lotId" value="#[vars.lotChoisi.id]"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="statut" value="EN_ATTENTE_PRODUCTION"/>
+                <set-variable variableName="lotId" value="#[null]"/>
+                <logger level="INFO" message="#['Commande ' ++ vars.commandeId ++ ' en attente de production']"/>
+            </otherwise>
+        </choice>
+
+        <db:insert config-ref="aval-db">
+            <db:sql>INSERT INTO commande (id, client_id, categorie, quantite_l, lot_id, statut, date_commande) VALUES (:id, :clientId, :categorie, :quantiteL, :lotId, :statut, CURRENT_TIMESTAMP)</db:sql>
+            <db:input-parameters>#[{id: vars.commandeId, clientId: vars.cmd.clientId, categorie: vars.cmd.categorie, quantiteL: vars.cmd.quantiteL, lotId: vars.lotId, statut: vars.statut}]</db:input-parameters>
+        </db:insert>
+        <set-variable variableName="id" value="#[vars.commandeId]"/>
+        <flow-ref name="lire-commande"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </flow>
+
+    <flow name="get:\commandes\(id):aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-commande"/>
+    </flow>
+
+    <sub-flow name="lire-commande">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT * FROM commande WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Commande introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+commande(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Factures -->
+    <flow name="post:\factures:application\json:aval-config">
+        <set-variable variableName="id" value="#[output application/java --- payload.commandeId]"/>
+        <flow-ref name="lire-commande"/>
+        <set-variable variableName="commande" value="#[payload]"/>
+        <choice>
+            <when expression="#[vars.commande.statut != 'CONFIRMEE']">
+                <raise-error type="OLEA:CONFLICT" description="#['Commande ' ++ vars.commande.id ++ ' non facturable (statut ' ++ vars.commande.statut ++ ')']"/>
+            </when>
+        </choice>
+        <ee:transform>
+            <ee:variables>
+                <ee:set-variable variableName="factureId"><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/java
+---
+newId("FAC")]]></ee:set-variable>
+                <ee:set-variable variableName="montant"><![CDATA[%dw 2.0
+output application/java
+---
+vars.commande.quantiteL * (p("tarif." ++ vars.commande.categorie) as Number)]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <db:insert config-ref="aval-db">
+            <db:sql>INSERT INTO facture (id, commande_id, montant, devise, date_facture) VALUES (:id, :commandeId, :montant, 'EUR', CURRENT_TIMESTAMP)</db:sql>
+            <db:input-parameters>#[{id: vars.factureId, commandeId: vars.commande.id, montant: vars.montant}]</db:input-parameters>
+        </db:insert>
+        <db:update config-ref="aval-db">
+            <db:sql>UPDATE commande SET statut = 'FACTUREE' WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.commande.id}]</db:input-parameters>
+        </db:update>
+        <set-variable variableName="id" value="#[vars.factureId]"/>
+        <flow-ref name="lire-facture"/>
+        <set-variable variableName="facture" value="#[payload]"/>
+
+        <!-- Export vers Sage 100 -->
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/csv separator=";", header=true
+var f = vars.facture
+var c = vars.commande
+var date = now() as String {format: "ddMMyyyy"}
+---
+[
+    { Journal: "VTE", Date: date, Piece: f.id, CompteGeneral: "411000", CompteTiers: c.clientId,
+      Libelle: "Facture " ++ c.id ++ " lot " ++ (c.lotId default ""), Debit: f.montant, Credit: "" },
+    { Journal: "VTE", Date: date, Piece: f.id, CompteGeneral: "706000", CompteTiers: "",
+      Libelle: "Vente huile " ++ c.categorie, Debit: "", Credit: f.montant }
+]]]></ee:set-payload></ee:message></ee:transform>
+        <file:write config-ref="sage-files" path="#[p('sage.import.dir') ++ '/facture-' ++ vars.factureId ++ '.csv']" createParentDirectories="true"/>
+        <logger level="INFO" message="#['Facture ' ++ vars.factureId ++ ' exportée vers Sage']"/>
+        <set-payload value="#[vars.facture]"/>
+        <set-variable variableName="httpStatus" value="201"/>
+    </flow>
+
+    <flow name="get:\factures\(id):aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-facture"/>
+    </flow>
+
+    <sub-flow name="lire-facture">
+        <db:select config-ref="aval-db">
+            <db:sql>SELECT * FROM facture WHERE id = :id</db:sql>
+            <db:input-parameters>#[{id: vars.id}]</db:input-parameters>
+        </db:select>
+        <choice>
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="OLEA:NOT_FOUND" description="#['Facture introuvable : ' ++ vars.id]"/>
+            </when>
+        </choice>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+import * from olea::canonique
+output application/json
+---
+facture(payload[0])]]></ee:set-payload></ee:message></ee:transform>
+    </sub-flow>
+
+    <!-- Traçabilité : facture, commande, lot, apports, agriculteurs -->
+    <flow name="get:\factures\(id)\tracabilite:aval-config">
+        <set-variable variableName="id" value="#[attributes.uriParams.id]"/>
+        <flow-ref name="lire-facture"/>
+        <set-variable variableName="facture" value="#[payload]"/>
+        <set-variable variableName="id" value="#[vars.facture.commandeId]"/>
+        <flow-ref name="lire-commande"/>
+        <set-variable variableName="commande" value="#[payload]"/>
+        <choice>
+            <when expression="#[vars.commande.lotId == null]">
+                <raise-error type="OLEA:CONFLICT" description="#['Commande ' ++ vars.commande.id ++ ' sans lot affecté']"/>
+            </when>
+        </choice>
+        <until-successful maxRetries="3" millisBetweenRetries="1000">
+            <http:request config-ref="esb-amont-api" method="GET" path="/api/lots/{id}/tracabilite">
+                <http:uri-params>#[{id: vars.commande.lotId}]</http:uri-params>
+            </http:request>
+        </until-successful>
+        <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    facture: vars.facture,
+    commande: vars.commande,
+    lot: payload.lot,
+    apports: payload.apports,
+    agriculteurs: payload.agriculteurs
+}]]></ee:set-payload></ee:message></ee:transform>
+    </flow>
+</mule>

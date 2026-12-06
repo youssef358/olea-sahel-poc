@@ -1,0 +1,24 @@
+# Sorties de build
+target/
+*.war
+*.jar
+!**/.mvn/wrapper/*.jar
+.mule/
+.settings/
+.classpath
+.project
+bin/
+
+# Fichiers d'éditeur et du système
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Brief de travail (non livré)
+PROMPT-TP3.md
+
+# Sorties temporaires des scripts
+mesures/*.tmp
+rapport/*.tmp
